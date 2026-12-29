@@ -115,6 +115,10 @@ The target is at most 32 KB of RAM for one stream with three clients, not counti
 - **Configurable:** stack sizes and packet duration, plus the buffer depth in milliseconds per stream. 200 ms instead of 80 ms costs about 12 KB more.
 - **Few dependencies:** logging, sockets and MD5, no async runtime
 - **Checked automatically:** a test fails as soon as the running server allocates heap or a client exceeds its budget.
+- **Stack limits:** tests measure the peak stack use of the server threads and fail above the limits in the table.
+- **32 bit:** the same tests also run as a 32-bit program, because small devices mostly use 32-bit chips.
+- **Program size:** CI reports the size the library adds, so growth is noticed early.
+- **Limits of these checks:** values measured on a PC are an approximation. The application has to confirm them on its target device.
 
 ## Robustness
 
@@ -145,6 +149,7 @@ The target is at most 32 KB of RAM for one stream with three clients, not counti
 ## Tests
 
 - **Without a network:** protocol, packet building and randomly corrupted requests
+- **CI:** GitHub Actions builds and tests every change on Windows and Linux.
 - **With a network:** ffmpeg against the server, over UDP and TCP, on Windows and Linux
 - **By hand:** VLC before each release
 - **Examples in the project:** test tone and WAV file as sources

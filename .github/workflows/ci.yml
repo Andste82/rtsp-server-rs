@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - run: rustup default stable
+      - run: cargo fmt --check
+        if: runner.os == 'Linux'
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  footprint:
+    name: Footprint (64 and 32 bit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --target i686-unknown-linux-musl
+      - run: rustup default stable
+      - name: Heap and stack, 64 bit
+        run: cargo test --release --test footprint -- --nocapture
+      - name: All tests, 32 bit
+        run: cargo test --release --target i686-unknown-linux-musl -- --nocapture
+      - name: Program size
+        run: scripts/size.sh | tee -a "$GITHUB_STEP_SUMMARY"
+
+  oldest-rust:
+    name: Oldest supported Rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install 1.82 --profile minimal
+      - run: cargo +1.82 check

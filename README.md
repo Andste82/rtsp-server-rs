@@ -2,7 +2,7 @@
 
 A lean RTSP server library in Rust. It runs on Windows and Linux and is designed to be frugal enough for small embedded devices.
 
-**Status:** planning. There is no code yet. See the [plan](docs/plan.md) for scope, interface, memory budget and milestones.
+**Status:** early development. The server does not run yet, so far there is only RTP packet building. See the [plan](docs/plan.md) for scope, interface, memory budget and milestones.
 
 ## Goals
 
@@ -33,3 +33,13 @@ let handle = server.start()?;
 ```
 
 If the same audio is needed elsewhere, the application can write samples into an `AudioInput` instead. Both ways are described in the [plan](docs/plan.md#interface).
+
+## Development
+
+```sh
+cargo test                                                    # all tests
+cargo test --release --test footprint -- --nocapture          # heap and stack limits
+scripts/size.sh                                               # program size, Linux only
+```
+
+CI runs the tests on Windows and Linux, the heap and stack limits in 64 and 32 bit, and a check with the oldest supported Rust version (1.82).

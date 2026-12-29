@@ -1,0 +1,18 @@
+[package]
+name = "rtsp-server-rs"
+version = "0.0.0"
+edition = "2021"
+# Kept low on purpose: toolchains for embedded targets often lag behind stable.
+rust-version = "1.82"
+description = "Lean RTSP server library for Windows, Linux and embedded devices"
+publish = false
+
+[lib]
+name = "rtsp_server"
+
+[dependencies]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
