@@ -88,8 +88,9 @@ struct Playing {
     /// Number of the next packet for this client. `None` while the client waits
     /// for a stream that is just ending to become available again.
     position: Option<u64>,
-    /// Set when the stream has ended, but not all packets are sent yet.
-    ending: Option<Instant>,
+    /// Set when the stream has ended, but not all packets are sent yet: the
+    /// position and the time when it was reached.
+    ending: Option<(u64, Instant)>,
     packets: u32,
     bytes: u32,
     next_report: Instant,
@@ -392,8 +393,14 @@ impl Client {
         let Some(position) = playing.position.filter(|_| channel.has_ended()) else {
             return;
         };
-        let since = *playing.ending.get_or_insert(round.now);
-        if position >= channel.head() || round.now.duration_since(since) >= LINGER {
+        let since = match playing.ending {
+            Some((before, since)) if before == position => since,
+            _ => round.now,
+        };
+        playing.ending = Some((position, since));
+        let missing = channel.head().saturating_sub(position);
+        if missing == 0 || round.now.duration_since(since) >= LINGER {
+            channel.count_dropped(missing);
             log::info!("{}: the stream has ended", self.peer);
             self.stop_playing(round.shared);
             self.closing = Some(round.now);

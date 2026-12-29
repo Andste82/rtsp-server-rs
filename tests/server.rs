@@ -512,6 +512,29 @@ fn a_stream_that_ends_arrives_completely_and_can_be_played_again() {
     handle.stop();
 }
 
+#[test]
+fn slow_clients_get_the_end_of_a_stream() {
+    let (stream, input) = Stream::new().buffer_ms(60_000).audio_input(FORMAT);
+    let mut server = RtspServer::new(config());
+    server.add("/mic0", stream).unwrap();
+    let handle = server.start().unwrap();
+    let mut client = Client::play_tcp(handle.address(), "/mic0");
+    // More than the system buffers at once, and the client reads slowly.
+    for n in 0..6000 {
+        input.write(&[n; SAMPLES]);
+    }
+    drop(input);
+    for n in 0..6000 {
+        if n % 100 == 0 {
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(client.packet().samples[0], n);
+    }
+    assert!(client.is_closed());
+    assert_eq!(dropped(&handle), 0);
+    handle.stop();
+}
+
 struct Panics;
 
 impl AudioSource for Panics {

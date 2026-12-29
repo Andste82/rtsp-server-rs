@@ -67,6 +67,15 @@ fn disturb(address: SocketAddr, done: &AtomicBool, visits: &AtomicU32) {
     }
 }
 
+/// Ends `disturb` even if a check fails.
+struct SetOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for SetOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Memory of the process in KB, if the system tells.
 fn resident() -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
@@ -91,6 +100,7 @@ fn main() {
     let (done, visits) = (AtomicBool::new(false), AtomicU32::new(0));
     uncounted(|| {
         thread::scope(|scope| {
+            let finish = SetOnDrop(&done);
             let mut udp = Checked::new(Client::play_udp(address, "/mic0"));
             let mut tcp = Checked::new(Client::play_tcp(address, "/mic0"));
             let mut before = (0, 0);
@@ -128,7 +138,7 @@ fn main() {
                     );
                 }
             }
-            done.store(true, Ordering::Relaxed);
+            drop(finish);
             if let Some(disturber) = disturber {
                 disturber.join().unwrap();
             }
