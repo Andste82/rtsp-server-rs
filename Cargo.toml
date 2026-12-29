@@ -5,6 +5,7 @@ edition = "2021"
 # Kept low on purpose: toolchains for embedded targets often lag behind stable.
 rust-version = "1.82"
 description = "Lean RTSP server library for Windows, Linux and embedded devices"
+license = "MIT"
 publish = false
 
 [lib]

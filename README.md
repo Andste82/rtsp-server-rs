@@ -59,3 +59,7 @@ scripts/size.sh                                               # program size, Li
 ```
 
 CI runs the tests on Windows and Linux, the heap and stack limits in 64 and 32 bit, and a check with the oldest supported Rust version (1.82).
+
+## License
+
+[MIT](LICENSE)
