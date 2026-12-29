@@ -20,7 +20,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const IDLE_INTERVAL: Duration = Duration::from_millis(100);
 /// How long a client may stay connected without a login, if one is needed.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long a refused client gets to read the reason.
+/// How long a client gets to read the last data before the server closes the
+/// connection.
 const LINGER: Duration = Duration::from_secs(1);
 /// Channel number and length that precede packets on the RTSP connection.
 const INTERLEAVED_LEN: usize = 4;
@@ -76,15 +77,19 @@ struct Client {
     /// Whether the server is open or the client has logged in. Others cannot
     /// extend their time, so they cannot occupy all slots.
     trusted: bool,
-    /// Set when the client was refused: only the response is still sent.
+    /// Set when the server ends the connection. Only what is in the send buffer
+    /// still gets sent.
     closing: Option<Instant>,
 }
 
 struct Playing {
     stream: usize,
     transport: Transport,
-    /// Number of the next packet for this client.
-    position: u64,
+    /// Number of the next packet for this client. `None` while the client waits
+    /// for a stream that is just ending to become available again.
+    position: Option<u64>,
+    /// Set when the stream has ended, but not all packets are sent yet.
+    ending: Option<Instant>,
     packets: u32,
     bytes: u32,
     next_report: Instant,
@@ -298,19 +303,13 @@ impl Slot {
         let Some(client) = &mut self.client else {
             return false;
         };
-        // Checked first, so that the last packets still get sent below.
-        let ended = client
-            .playing
-            .as_ref()
-            .is_some_and(|playing| round.shared.channels[playing.stream].has_ended());
-        let result = client.serve(&mut self.receive, &mut self.send, round);
-        let reason = match result {
-            Err(reason) => reason,
-            Ok(_) if ended => "the stream has ended",
-            Ok(busy) => return busy,
-        };
-        self.disconnect(round.shared, reason);
-        true
+        match client.serve(&mut self.receive, &mut self.send, round) {
+            Ok(busy) => busy,
+            Err(reason) => {
+                self.disconnect(round.shared, reason);
+                true
+            }
+        }
     }
 
     fn disconnect(&mut self, shared: &Shared, reason: Reason) {
@@ -373,6 +372,7 @@ impl Client {
         let busy = self.receive(receive, send, round)?;
         if self.closing.is_none() {
             self.send_audio(send, round)?;
+            self.check_end(round);
         }
         Ok(busy)
     }
@@ -380,6 +380,23 @@ impl Client {
     fn renew(&mut self, now: Instant) {
         if self.trusted {
             self.last_sign_of_life = now;
+        }
+    }
+
+    /// Closes the connection after the last packet of a stream that has ended.
+    fn check_end(&mut self, round: &Round) {
+        let Some(playing) = &mut self.playing else {
+            return;
+        };
+        let channel = &round.shared.channels[playing.stream];
+        let Some(position) = playing.position.filter(|_| channel.has_ended()) else {
+            return;
+        };
+        let since = *playing.ending.get_or_insert(round.now);
+        if position >= channel.head() || round.now.duration_since(since) >= LINGER {
+            log::info!("{}: the stream has ended", self.peer);
+            self.stop_playing(round.shared);
+            self.closing = Some(round.now);
         }
     }
 
@@ -405,7 +422,7 @@ impl Client {
             let _ = self.socket.shutdown(Shutdown::Write);
         }
         if has_left(&mut self.socket, receive, since, now) {
-            return Err("request refused");
+            return Err("closed by the server");
         }
         Ok(false)
     }
@@ -490,21 +507,37 @@ impl Client {
         self.playing = Some(Playing {
             stream,
             transport,
-            position: round.shared.channels[stream].join(),
+            position: None,
+            ending: None,
             packets: 0,
             bytes: 0,
             next_report: round.now,
         });
+        self.join(round);
+    }
+
+    /// Registers a new listener. If the stream is ending for its last listeners,
+    /// the new one waits until they are gone and the source can start again.
+    fn join(&mut self, round: &Round) {
+        if let Some(playing @ Playing { position: None, .. }) = &mut self.playing {
+            let channel = &round.shared.channels[playing.stream];
+            if !channel.has_ended() || channel.clients() == 0 {
+                playing.position = Some(channel.join());
+            }
+        }
     }
 
     fn stop_playing(&mut self, shared: &Shared) {
         if let Some(playing) = self.playing.take() {
-            shared.channels[playing.stream].leave();
+            if playing.position.is_some() {
+                shared.channels[playing.stream].leave();
+            }
         }
     }
 
     /// Sends all packets that are ready and the client can take.
     fn send_audio(&mut self, send: &mut [u8], round: &mut Round) -> Result<(), Reason> {
+        self.join(round);
         let Some(mut playing) = self.playing.take() else {
             return Ok(());
         };
@@ -520,23 +553,28 @@ impl Client {
         round: &mut Round,
     ) -> Result<(), Reason> {
         let channel = &round.shared.channels[playing.stream];
+        let Some(position) = &mut playing.position else {
+            return Ok(());
+        };
         if !self.unsent.is_empty() {
-            channel.skip_lost(&mut playing.position);
+            channel.skip_lost(position);
             return Ok(());
         }
+        // Packets that arrive from now on have to wait for the next round. A
+        // source that never pauses could otherwise keep the thread here.
+        let end = channel.head();
         let mut sent = false;
-        while self.unsent.is_empty() {
+        while self.unsent.is_empty() && *position < end {
             let len = match playing.transport {
                 Transport::Udp { rtp, .. } => {
-                    let before = playing.position;
-                    let Some(len) = channel.read(&mut playing.position, round.scratch) else {
+                    let Some(len) = channel.read(position, round.scratch) else {
                         break;
                     };
                     match round.rtp.send_to(&round.scratch[..len], self.at_port(rtp)) {
                         Ok(_) => len,
                         Err(error) if is_temporary(&error) => {
                             // Try the same packet again in the next round.
-                            playing.position = before;
+                            *position -= 1;
                             break;
                         }
                         Err(_) => {
@@ -547,7 +585,7 @@ impl Client {
                 }
                 Transport::Tcp { rtp, .. } => {
                     let packet = &mut send[INTERLEAVED_LEN..];
-                    let Some(len) = channel.read(&mut playing.position, packet) else {
+                    let Some(len) = channel.read(position, packet) else {
                         break;
                     };
                     self.send_interleaved(rtp, len, send, round.now)?;

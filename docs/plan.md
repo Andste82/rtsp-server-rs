@@ -72,9 +72,9 @@ let handle = server.start()?;
 input.write(&samples);
 ```
 
-- **Status:** `handle.status()` returns the number of clients and dropped packets per stream.
-- **At runtime:** `handle` also changes the password and stops the server.
-- **Own thread:** `run()` is an alternative to `start()`. The network part then runs in a thread of the application, which sets its stack and priority.
+- **Status:** `handle.status()` lists the number of clients and dropped packets per stream.
+- **At runtime:** `handle` also changes the password and stops the server. A changed password disconnects all clients, who then have to log in again.
+- **Own thread:** `run()` is an alternative to `start()`. The network part then runs in a thread of the application, which sets its stack and priority. The application gets the `handle` through a callback as soon as clients can connect.
 - **Restart required:** new streams or a different sample rate take effect only after the server restarts.
 - **Several microphones:** each one is a separate source with its own path.
 
@@ -87,7 +87,7 @@ The library separates protocol and network, so the protocol can be tested withou
 | Protocol | Parse and answer RTSP, sessions, stream description (SDP), password |
 | Media | Turn samples into RTP packets, one module per codec |
 | Distributor | Fixed ring buffer per stream that all clients read from |
-| Network | One thread for all connections, the only part that differs between operating systems |
+| Network | One thread for all connections. It needs nothing that is specific to an operating system. |
 
 1. A source delivers samples.
 2. The media part turns them into an RTP packet once.
@@ -98,22 +98,23 @@ The library separates protocol and network, so the protocol can be tested withou
 - A stream can have several tracks, for example picture and sound.
 - A separate `VideoSource` trait delivers encoded frames with a timestamp and a keyframe flag.
 - One frame may span many packets.
-- RTCP keeps picture and sound in sync.
+- RTCP keeps picture and sound in sync. The server already sends the necessary reports.
 
 ## Memory budget
 
-The target is at most 32 KB of RAM for one stream with three clients, not counting operating system buffers. The figures are estimates for 48 kHz mono.
+The target is at most 32 KB of RAM for one stream with three clients, not counting operating system buffers. The figures apply to 48 kHz mono and are measured on a 64-bit PC.
 
-| Item | Target |
-| --- | --- |
-| Network thread, stack | 8 KB |
-| Thread per source, stack | 4 KB |
-| Ring buffer per stream, 80 ms of audio | 8 KB |
-| Per client | 3 KB |
+| Item | Target | Measured |
+| --- | --- | --- |
+| Network thread, stack | 8 KB | 2.5 KB in use |
+| Thread per source, stack | 4 KB | 0.5 KB in use, plus what the source needs |
+| Ring buffer per stream, 80 ms of audio | 9 KB | 8.5 KB |
+| Per client | 3 KB | 2.3 KB |
+| Total with both stacks and three clients | 32 KB | 30 KB |
 
 - **No heap use while running:** the server reserves everything at startup and reports immediately if memory is insufficient.
 - **Configurable:** stack sizes and packet duration, plus the buffer depth in milliseconds per stream. 200 ms instead of 80 ms costs about 12 KB more.
-- **Few dependencies:** logging, sockets and MD5, no async runtime
+- **Few dependencies:** `log` and `md-5`, no async runtime. Sockets come from the standard library.
 - **Checked automatically:** a test fails as soon as the running server allocates heap or a client exceeds its budget.
 - **Stack limits:** tests measure the peak stack use of the server threads and fail above the limits in the table.
 - **32 bit:** the same tests also run as a 32-bit program, because small devices mostly use 32-bit chips.
@@ -122,7 +123,8 @@ The target is at most 32 KB of RAM for one stream with three clients, not counti
 
 ## Robustness
 
-- **Vanished clients:** a session ends after 60 seconds without a sign of life (RTSP request or RTCP).
+- **Vanished clients:** a session ends after 60 seconds without a sign of life (RTSP request, RTCP, or audio that the client still takes over TCP).
+- **Strangers:** if a password is set, clients that do not log in are disconnected after 30 seconds and after five wrong attempts.
 - **Slow clients:** they lose their own packets but never slow down the source or other clients.
 - **Malformed requests:** they never cause a crash, and lines and headers have fixed maximum lengths.
 - **Failure of a source:** the other streams keep running.
@@ -143,7 +145,7 @@ The target is at most 32 KB of RAM for one stream with three clients, not counti
 | 3. First sound | One stream over UDP with a test tone as source | ffmpeg and VLC play it |
 | 4. Several clients and streams | TCP, distributor, timeouts, `AudioInput` | a slow client does not disturb the others |
 | 5. Password and runtime control | Digest, status, stop | wrong passwords are rejected and ffmpeg and VLC can log in |
-| 6. Memory and endurance | RAM budget verified, version 0.1 | the server runs for 24 hours without growing memory use |
+| 6. Memory and endurance | RAM budget verified, version 0.1 | 24 hours of audio arrive complete without growing memory use |
 | 7. Video, later | `VideoSource`, first MJPEG, then H.264 | picture and sound stay in sync |
 
 ## Tests
@@ -151,6 +153,7 @@ The target is at most 32 KB of RAM for one stream with three clients, not counti
 - **Without a network:** protocol, packet building and randomly corrupted requests
 - **CI:** GitHub Actions builds and tests every change on Windows and Linux.
 - **With a network:** ffmpeg against the server, over UDP and TCP, on Windows and Linux
+- **Endurance:** 24 hours of audio at full speed while other clients come, go and misbehave. CI runs one hour of it.
 - **By hand:** VLC before each release
 - **Examples in the project:** test tone and WAV file as sources
 

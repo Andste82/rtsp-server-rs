@@ -4,65 +4,22 @@
 //! builds: `cargo test --release --test footprint -- --nocapture`
 
 mod common;
+#[path = "common/heap.rs"]
+mod heap;
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
 use common::*;
+use heap::{uncounted, BYTES, COUNT};
 use rtsp_server::{
     AudioFormat, AudioSource, Password, RtspServer, ServerConfig, SourceError, Stream,
 };
 
-struct Counting;
-
-static COUNT: AtomicUsize = AtomicUsize::new(0);
-static BYTES: AtomicIsize = AtomicIsize::new(0);
-
-thread_local! {
-    /// The test client allocates as it likes. Its thread is not counted.
-    static IGNORED: Cell<bool> = const { Cell::new(false) };
-}
-
-fn count(bytes: isize, allocations: usize) {
-    if !IGNORED.try_with(Cell::get).unwrap_or(false) {
-        COUNT.fetch_add(allocations, Ordering::Relaxed);
-        BYTES.fetch_add(bytes, Ordering::Relaxed);
-    }
-}
-
-// SAFETY: every call is forwarded unchanged to the system allocator.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count(layout.size() as isize, 1);
-        System.alloc(layout)
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        count(new_size as isize - layout.size() as isize, 1);
-        System.realloc(ptr, layout, new_size)
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        count(-(layout.size() as isize), 0);
-        System.dealloc(ptr, layout)
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: Counting = Counting;
-
 /// The counters are global, so only one test may run at a time.
 static SERIAL: Mutex<()> = Mutex::new(());
-
-/// Runs `f` without counting its allocations.
-fn uncounted<T>(f: impl FnOnce() -> T) -> T {
-    let before = IGNORED.replace(true);
-    let result = f();
-    IGNORED.set(before);
-    result
-}
 
 struct Silence;
 
@@ -130,7 +87,7 @@ fn a_running_server_uses_no_heap() {
 }
 
 /// Heap in bytes that a server with these settings reserves.
-fn heap(max_clients: usize, buffer_ms: u16) -> usize {
+fn reserved(max_clients: usize, buffer_ms: u16) -> usize {
     let before = BYTES.load(Ordering::Relaxed);
     let mut server = RtspServer::new(ServerConfig {
         max_clients,
@@ -150,10 +107,10 @@ fn heap(max_clients: usize, buffer_ms: u16) -> usize {
 #[test]
 fn the_heap_stays_within_the_budget() {
     let _serial = SERIAL.lock();
-    heap(1, 80); // initializes the standard library
-    let three = heap(3, 80);
-    let four = heap(4, 80);
-    let deep = heap(3, 200);
+    reserved(1, 80); // initializes the standard library
+    let three = reserved(3, 80);
+    let four = reserved(4, 80);
+    let deep = reserved(3, 200);
     let ring = 9 * PACKET;
     println!("heap, 1 stream and 3 clients: {three} bytes");
     println!("heap per additional client: {} bytes", four - three);

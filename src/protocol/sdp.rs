@@ -22,11 +22,13 @@ pub(super) fn write(out: &mut impl fmt::Write, stream: &StreamInfo, server: IpAd
          a=control:*\r\n\
          m=audio 0 RTP/AVP {payload}\r\n\
          a=rtpmap:{payload} L16/{rate}/{channels}\r\n\
-         a=ptime:{ptime}\r\n\
-         a=control:{TRACK}\r\n",
+",
         payload = stream.payload_type,
         rate = stream.format.sample_rate,
         channels = stream.format.channels,
-        ptime = stream.packet_ms,
-    )
+    )?;
+    if stream.packet_ms > 0 {
+        write!(out, "a=ptime:{}\r\n", stream.packet_ms)?;
+    }
+    write!(out, "a=control:{TRACK}\r\n")
 }

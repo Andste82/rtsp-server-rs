@@ -91,6 +91,7 @@ impl Channel {
     pub(crate) fn join(&self) -> u64 {
         let first = self.with_ring(0, |ring| {
             if self.clients() == 0 {
+                self.ended.store(false, Ordering::Release);
                 // Samples from before the pause must not be mixed with new ones.
                 ring.discard_partial();
             }
@@ -130,6 +131,11 @@ impl Channel {
             *position += lost;
             self.count_dropped(lost);
         }
+    }
+
+    /// Number of the packet that will be completed next.
+    pub(crate) fn head(&self) -> u64 {
+        self.with_ring(0, |ring| ring.head())
     }
 
     pub(crate) fn clock(&self) -> Clock {

@@ -2,7 +2,7 @@
 
 A lean RTSP server library in Rust. It runs on Windows and Linux and is designed to be frugal enough for small embedded devices.
 
-**Status:** early development. All features of version 0.1 work, the endurance test is still missing. See the [plan](docs/plan.md) for scope, memory budget and milestones.
+**Status:** version 0.1. The interface may still change. See the [plan](docs/plan.md) for scope, design, memory budget and milestones.
 
 ## Goals
 
@@ -54,6 +54,7 @@ If the same audio is needed elsewhere, the application can write samples into an
 cargo test                                                    # all tests
 cargo test --test ffmpeg -- --ignored                         # play with ffmpeg, must be installed
 cargo test --release --test footprint -- --nocapture          # heap and stack limits
+SOAK_HOURS=24 cargo test --release --test soak                # 24 hours of audio in a few minutes
 scripts/size.sh                                               # program size, Linux only
 ```
 

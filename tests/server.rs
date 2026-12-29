@@ -437,6 +437,81 @@ fn a_failing_source_only_ends_its_own_stream() {
     handle.stop();
 }
 
+/// Delivers as fast as it is asked and ends after a few packets.
+struct Hurry {
+    left: u32,
+    endless: bool,
+}
+
+impl AudioSource for Hurry {
+    fn format(&self) -> AudioFormat {
+        FORMAT
+    }
+    fn start(&mut self) -> Result<(), SourceError> {
+        self.left = 5;
+        Ok(())
+    }
+    fn read(&mut self, pcm: &mut [i16]) -> Result<usize, SourceError> {
+        if !self.endless {
+            self.left = self.left.checked_sub(1).ok_or(SourceError::Ended)?;
+        }
+        pcm.fill(3);
+        Ok(pcm.len())
+    }
+}
+
+#[test]
+fn a_source_that_never_waits_does_not_stop_the_others() {
+    let (other, input) = Stream::new().audio_input(FORMAT);
+    let mut server = RtspServer::new(config());
+    let source = Hurry {
+        left: 0,
+        endless: true,
+    };
+    let fast = Stream::new().source_stack_size(64 * 1024).audio(source);
+    server.add("/fast", fast).unwrap();
+    server.add("/good", other).unwrap();
+    let handle = server.start().unwrap();
+    let _fast = Client::play_udp(handle.address(), "/fast");
+    let mut good = Client::play_udp(handle.address(), "/good");
+    for n in 0..100 {
+        input.write(&[n; SAMPLES]);
+        assert_eq!(good.packet().samples[0], n);
+    }
+    assert!(good.request("GET_PARAMETER", "").contains("200 OK"));
+    handle.stop();
+}
+
+#[test]
+fn a_stream_that_ends_arrives_completely_and_can_be_played_again() {
+    let mut server = RtspServer::new(ServerConfig {
+        max_clients: 10,
+        ..config()
+    });
+    let source = Hurry {
+        left: 0,
+        endless: false,
+    };
+    let stream = Stream::new().source_stack_size(64 * 1024).audio(source);
+    server.add("/file", stream).unwrap();
+    let handle = server.start().unwrap();
+    // Every client starts while the previous one is just being disconnected.
+    for n in 0..100 {
+        let mut client = if n % 2 == 0 {
+            Client::play_tcp(handle.address(), "/file")
+        } else {
+            Client::play_udp(handle.address(), "/file")
+        };
+        for _ in 0..5 {
+            assert_eq!(client.packet().samples, [3; SAMPLES], "client {n}");
+        }
+        if n % 10 == 0 {
+            assert!(client.is_closed());
+        }
+    }
+    handle.stop();
+}
+
 struct Panics;
 
 impl AudioSource for Panics {

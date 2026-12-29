@@ -53,6 +53,8 @@ jobs:
         run: cargo test --release --test footprint -- --nocapture
       - name: All tests, 32 bit
         run: cargo test --release --target i686-unknown-linux-musl -- --nocapture
+      - name: Endurance, one hour of audio
+        run: SOAK_HOURS=1 cargo test --release --test soak
       - name: Program size
         run: scripts/size.sh | tee -a "$GITHUB_STEP_SUMMARY"
 

@@ -22,7 +22,7 @@ pub struct StreamInfo {
     pub format: AudioFormat,
     /// RTP payload type, 96 to 127.
     pub payload_type: u8,
-    /// Audio per packet in milliseconds.
+    /// Audio per packet in milliseconds, 0 if it is less than one.
     pub packet_ms: u8,
 }
 

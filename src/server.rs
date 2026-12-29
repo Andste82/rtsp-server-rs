@@ -30,6 +30,10 @@ const PAYLOAD_TYPE: u8 = 96;
 pub struct ServerConfig {
     /// Address for RTSP connections. By default port 8554 on all IPv4
     /// interfaces. Port 0 lets the system choose.
+    ///
+    /// Set the exact address on devices with several of them. Otherwise the
+    /// system chooses the sender of UDP packets, and a firewall may block audio
+    /// that comes from another address than the one the client connected to.
     pub address: SocketAddr,
     /// UDP port for sending audio. The next port is used for RTCP. With 0, the
     /// default, the system chooses. Set it if a firewall needs fixed ports.
@@ -178,8 +182,10 @@ impl RtspServer {
             let samples = frames as usize * usize::from(entry.format.channels);
             largest_payload = largest_payload.max(samples * 2);
 
-            let count = usize::from(entry.settings.buffer_ms)
-                .div_ceil(usize::from(ms))
+            let buffered =
+                u64::from(entry.format.sample_rate) * u64::from(entry.settings.buffer_ms) / 1000;
+            let count = usize::try_from(buffered.div_ceil(frames.into()))
+                .map_err(|_| Error::OutOfMemory)?
                 .max(2);
             let (a, b) = (random(), random());
             let headers = Headers::new(PAYLOAD_TYPE, a as u32, b as u16, (b >> 32) as u32);
@@ -237,6 +243,7 @@ impl RtspServer {
 
 /// Size of the packets of a stream.
 struct Packets {
+    /// 0 if the packets are shorter than a millisecond.
     ms: u8,
     frames: u32,
 }
@@ -246,13 +253,10 @@ impl Packets {
     fn fit(format: AudioFormat, wanted_ms: u8) -> Self {
         let largest = (MAX_PAYLOAD / (2 * usize::from(format.channels))) as u64;
         let frames = |ms: u8| u64::from(format.sample_rate) * u64::from(ms) / 1000;
-        let ms = (1..=wanted_ms)
-            .rev()
-            .find(|&ms| frames(ms) <= largest)
-            .unwrap_or(1);
+        let ms = (1..=wanted_ms).rev().find(|&ms| frames(ms) <= largest);
         Self {
-            ms,
-            frames: frames(ms).clamp(1, largest) as u32,
+            ms: ms.unwrap_or(0),
+            frames: ms.map_or(largest, frames).max(1) as u32,
         }
     }
 }
@@ -408,9 +412,9 @@ mod tests {
         assert_eq!(fit(48_000, 1, 10), (10, 480));
         assert_eq!(fit(44_100, 1, 10), (10, 441));
         assert_eq!(fit(48_000, 2, 10), (7, 336));
-        assert_eq!(fit(192_000, 8, 10), (1, 87));
+        assert_eq!(fit(192_000, 8, 10), (0, 87));
         assert_eq!(fit(1, 1, 1), (1, 1));
-        assert_eq!(fit(u32::MAX, 255, 255), (1, 2));
+        assert_eq!(fit(u32::MAX, 255, 255), (0, 2));
     }
 
     #[test]
