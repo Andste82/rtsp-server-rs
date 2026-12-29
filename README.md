@@ -2,7 +2,7 @@
 
 A lean RTSP server library in Rust. It runs on Windows and Linux and is designed to be frugal enough for small embedded devices.
 
-**Status:** early development. The server does not run yet, so far there are RTP packet building and the RTSP protocol, both without a network. See the [plan](docs/plan.md) for scope, interface, memory budget and milestones.
+**Status:** early development. Audio streaming over UDP and TCP works, the password is still missing. See the [plan](docs/plan.md) for scope, memory budget and milestones.
 
 ## Goals
 
@@ -13,7 +13,15 @@ A lean RTSP server library in Rust. It runs on Windows and Linux and is designed
 - Any number of streams, with a configurable client limit
 - Optional password (Digest). The server is open if no password is set.
 
-## Planned interface
+## Try it
+
+```sh
+cargo run --release --example tone              # test tone
+cargo run --release --example wav -- music.wav  # 16-bit WAV file in a loop
+ffplay rtsp://localhost:8554/tone               # or open the address in VLC
+```
+
+## Interface
 
 An audio source implements one small trait:
 
@@ -38,6 +46,7 @@ If the same audio is needed elsewhere, the application can write samples into an
 
 ```sh
 cargo test                                                    # all tests
+cargo test --test ffmpeg -- --ignored                         # play with ffmpeg, must be installed
 cargo test --release --test footprint -- --nocapture          # heap and stack limits
 scripts/size.sh                                               # program size, Linux only
 ```

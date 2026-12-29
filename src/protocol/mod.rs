@@ -24,5 +24,3 @@ pub const MAX_RESPONSE_LEN: usize = 1024;
 pub const MAX_URI_LEN: usize = 256;
 /// Largest accepted request body. Bodies are skipped, not stored.
 pub const MAX_BODY_LEN: usize = 4096;
-/// Seconds without a sign of life after which a session ends.
-pub const SESSION_TIMEOUT_SECS: u32 = 60;

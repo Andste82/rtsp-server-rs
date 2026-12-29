@@ -32,6 +32,14 @@ jobs:
         if: runner.os == 'Linux'
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - name: Install ffmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ffmpeg
+      - name: Install ffmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y --no-progress
+      - name: Play with ffmpeg
+        run: cargo test --test ffmpeg -- --ignored
 
   footprint:
     name: Footprint (64 and 32 bit)

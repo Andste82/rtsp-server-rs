@@ -13,6 +13,7 @@ pub(super) enum Status {
     UnsupportedTransport,
     InternalError,
     NotImplemented,
+    Unavailable,
     VersionNotSupported,
     OptionNotSupported,
 }
@@ -30,6 +31,7 @@ impl Status {
             Self::UnsupportedTransport => "461 Unsupported Transport",
             Self::InternalError => "500 Internal Server Error",
             Self::NotImplemented => "501 Not Implemented",
+            Self::Unavailable => "503 Service Unavailable",
             Self::VersionNotSupported => "505 RTSP Version Not Supported",
             Self::OptionNotSupported => "551 Option Not Supported",
         }

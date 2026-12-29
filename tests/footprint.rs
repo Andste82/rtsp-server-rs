@@ -1,45 +1,49 @@
-//! Guards the memory budget from `docs/plan.md`.
+//! Guards the memory budget from `docs/plan.md` with a real server.
 //!
-//! Stack use depends on optimization, so the stack checks only run in release
+//! Stack use depends on optimization, so the stack limits only apply to release
 //! builds: `cargo test --release --test footprint -- --nocapture`
+
+mod common;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
 
-use rtsp_server::protocol::{
-    parse, Connection, Context, Message, StreamInfo, MAX_REQUEST_LEN, MAX_RESPONSE_LEN,
-};
-use rtsp_server::rtp::{Packetizer, HEADER_LEN};
-use rtsp_server::AudioFormat;
-
-const FORMAT: AudioFormat = AudioFormat {
-    sample_rate: 48_000,
-    channels: 1,
-};
-/// 10 ms of audio at 48 kHz mono.
-const SAMPLES: usize = 480;
+use common::*;
+use rtsp_server::{AudioFormat, AudioSource, RtspServer, ServerConfig, SourceError, Stream};
 
 struct Counting;
 
+static COUNT: AtomicUsize = AtomicUsize::new(0);
+static BYTES: AtomicIsize = AtomicIsize::new(0);
+
 thread_local! {
-    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    /// The test client allocates as it likes. Its thread is not counted.
+    static IGNORED: Cell<bool> = const { Cell::new(false) };
 }
 
-fn count() {
-    ALLOCATIONS.with(|n| n.set(n.get() + 1));
+fn count(bytes: isize, allocations: usize) {
+    if !IGNORED.try_with(Cell::get).unwrap_or(false) {
+        COUNT.fetch_add(allocations, Ordering::Relaxed);
+        BYTES.fetch_add(bytes, Ordering::Relaxed);
+    }
 }
 
 // SAFETY: every call is forwarded unchanged to the system allocator.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count();
+        count(layout.size() as isize, 1);
         System.alloc(layout)
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        count();
+        count(new_size as isize - layout.size() as isize, 1);
         System.realloc(ptr, layout, new_size)
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        count(-(layout.size() as isize), 0);
         System.dealloc(ptr, layout)
     }
 }
@@ -47,83 +51,106 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
-/// Heap allocations that `f` makes on this thread.
-fn allocations(f: impl FnOnce()) -> usize {
-    let before = ALLOCATIONS.with(Cell::get);
-    f();
-    ALLOCATIONS.with(Cell::get) - before
+/// The counters are global, so only one test may run at a time.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+/// Runs `f` without counting its allocations.
+fn uncounted<T>(f: impl FnOnce() -> T) -> T {
+    let before = IGNORED.replace(true);
+    let result = f();
+    IGNORED.set(before);
+    result
 }
 
-#[test]
-fn the_allocation_counter_works() {
-    assert_eq!(allocations(|| drop(std::hint::black_box(vec![1u8]))), 1);
-}
+struct Silence;
 
-#[test]
-fn packets_are_written_without_heap() {
-    let mut packetizer = Packetizer::new(FORMAT, 96, 1, 0, 0).unwrap();
-    let pcm = [0i16; SAMPLES];
-    let mut out = [0u8; HEADER_LEN + SAMPLES * 2];
-    let count = allocations(|| {
-        for _ in 0..1_000 {
-            packetizer.write(&pcm, &mut out).unwrap();
-        }
-    });
-    assert_eq!(count, 0);
-}
-
-const DIALOG: [&str; 5] = [
-    "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n",
-    "DESCRIBE rtsp://h/mic0 RTSP/1.0\r\nCSeq: 2\r\n\r\n",
-    "SETUP rtsp://h/mic0/trackID=0 RTSP/1.0\r\nCSeq: 3\r\n\
-     Transport: RTP/AVP;unicast;client_port=5000-5001\r\n\r\n",
-    "PLAY rtsp://h/mic0 RTSP/1.0\r\nCSeq: 4\r\nSession: 0000000000000001\r\n\r\n",
-    "TEARDOWN rtsp://h/mic0 RTSP/1.0\r\nCSeq: 5\r\nSession: 0000000000000001\r\n\r\n",
-];
-
-/// Lets one client go through a complete session.
-fn run_dialog(streams: &[StreamInfo], out: &mut [u8]) {
-    let context = Context {
-        streams,
-        server: std::net::Ipv4Addr::LOCALHOST.into(),
-        udp_ports: Some((6970, 6971)),
-    };
-    let mut connection = Connection::new(1);
-    for input in DIALOG {
-        match parse(input.as_bytes()) {
-            Ok(Some(parsed)) => match parsed.message {
-                Message::Request(request) => {
-                    let reply = connection.handle(&request, &context, out);
-                    assert!(out[..reply.len].starts_with(b"RTSP/1.0 200 OK"));
-                }
-                _ => unreachable!(),
-            },
-            _ => unreachable!(),
-        }
+impl AudioSource for Silence {
+    fn format(&self) -> AudioFormat {
+        FORMAT
+    }
+    fn read(&mut self, pcm: &mut [i16]) -> Result<usize, SourceError> {
+        thread::sleep(Duration::from_millis(2));
+        pcm.fill(0);
+        Ok(pcm.len())
     }
 }
 
-fn streams() -> [StreamInfo; 1] {
-    [StreamInfo {
-        path: "/mic0".into(),
-        format: FORMAT,
-        payload_type: 96,
-        packet_ms: 10,
-    }]
+/// Uses everything a client can: both transports, all methods and errors.
+fn use_the_server(address: std::net::SocketAddr) {
+    let mut udp = Client::play_udp(address, "/mic0");
+    let mut tcp = Client::play_tcp(address, "/mic0");
+    for _ in 0..100 {
+        udp.packet();
+        tcp.packet();
+    }
+    udp.send_rtcp();
+    tcp.send_rtcp();
+    udp.report();
+    for method in ["OPTIONS", "DESCRIBE", "GET_PARAMETER", "PAUSE", "SETUP"] {
+        udp.request(method, "");
+    }
+    let mut refused = Client::connect(address, "/mic0");
+    std::io::Write::write_all(&mut refused.socket, b"nonsense\r\n\r\n").unwrap();
+    assert!(refused.response().starts_with("RTSP/1.0 400"));
+    udp.request("TEARDOWN", "");
 }
 
 #[test]
-fn requests_are_answered_without_heap() {
-    let streams = streams();
-    let mut out = [0u8; MAX_RESPONSE_LEN];
-    assert_eq!(allocations(|| run_dialog(&streams, &mut out)), 0);
+fn a_running_server_uses_no_heap() {
+    let _serial = SERIAL.lock();
+    let mut server = RtspServer::new(config());
+    let stream = Stream::new().source_stack_size(64 * 1024).audio(Silence);
+    server.add("/mic0", stream).unwrap();
+    let handle = server.start().unwrap();
+    uncounted(|| {
+        // The operating system part of the standard library may allocate once
+        // per thread.
+        use_the_server(handle.address());
+        for _ in 0..5 {
+            eventually("free slots", || handle.status().all(|s| s.clients == 0));
+            thread::sleep(Duration::from_millis(50));
+            let before = COUNT.load(Ordering::Relaxed);
+            use_the_server(handle.address());
+            assert_eq!(handle.status().count(), 1);
+            assert_eq!(COUNT.load(Ordering::Relaxed) - before, 0);
+        }
+    });
+    handle.stop();
+}
+
+/// Heap in bytes that a server with these settings reserves.
+fn heap(max_clients: usize, buffer_ms: u16) -> usize {
+    let before = BYTES.load(Ordering::Relaxed);
+    let mut server = RtspServer::new(ServerConfig {
+        max_clients,
+        ..config()
+    });
+    let stream = Stream::new()
+        .buffer_ms(buffer_ms)
+        .source_stack_size(64 * 1024)
+        .audio(Silence);
+    server.add("/mic0", stream).unwrap();
+    let handle = server.start().unwrap();
+    let used = BYTES.load(Ordering::Relaxed) - before;
+    handle.stop();
+    used.try_into().unwrap()
 }
 
 #[test]
-fn a_client_fits_its_budget() {
-    let size = std::mem::size_of::<Connection>() + MAX_REQUEST_LEN + MAX_RESPONSE_LEN;
-    println!("protocol memory per client: {size} bytes");
-    assert!(size <= 3 * 1024, "{size} bytes, budget is 3072");
+fn the_heap_stays_within_the_budget() {
+    let _serial = SERIAL.lock();
+    heap(1, 80); // initializes the standard library
+    let three = heap(3, 80);
+    let four = heap(4, 80);
+    let deep = heap(3, 200);
+    let ring = 9 * PACKET;
+    println!("heap, 1 stream and 3 clients: {three} bytes");
+    println!("heap per additional client: {} bytes", four - three);
+    println!("heap for 200 instead of 80 ms: {} bytes", deep - three);
+    assert!(four - three <= 3 * 1024);
+    assert!(deep - three <= 12 * 1024);
+    // 32 KB in total minus the stacks of both threads.
+    assert!(three <= (32 - 8 - 4) * 1024, "ring alone: {ring} bytes");
 }
 
 #[cfg(all(target_os = "linux", not(debug_assertions)))]
@@ -134,37 +161,47 @@ mod stack {
 
     const PATTERN: u8 = 0xa5;
     /// Kept free for the frames of the measurement itself.
-    const MARGIN: usize = 1024;
+    const MARGIN: usize = 512;
     const DEPTH: usize = 64 * 1024;
 
     /// Peak stack use of `f` in bytes, accurate to about `MARGIN`.
     ///
     /// Fills the unused stack with a pattern and checks how much `f` overwrote.
-    fn stack_use(f: fn()) -> usize {
-        #[inline(never)]
-        fn measure(f: fn()) -> usize {
-            let marker = 0u8;
-            let top = black_box(&marker) as *const u8 as usize;
-            let (low, high) = (top - DEPTH, top - MARGIN);
-            // SAFETY: the range lies in the unused part of this thread's own
-            // stack, which is far larger than `DEPTH`. Nothing else uses it.
-            unsafe {
-                for address in low..high {
-                    ptr::write_volatile(address as *mut u8, PATTERN);
-                }
-                black_box(f)();
-                let untouched = (low..high)
-                    .take_while(|&a| ptr::read_volatile(a as *const u8) == PATTERN)
-                    .count();
-                top - (low + untouched)
+    /// `f` must run on a thread with much more than `DEPTH` of stack.
+    #[inline(never)]
+    fn stack_use(f: impl FnOnce()) -> usize {
+        let marker = 0u8;
+        let top = black_box(&marker) as *const u8 as usize;
+        let (low, high) = (top - DEPTH, top - MARGIN);
+        // SAFETY: the range lies in the unused part of this thread's own stack,
+        // which is far larger than `DEPTH`. Nothing else uses it.
+        unsafe {
+            for address in low..high {
+                ptr::write_volatile(address as *mut u8, PATTERN);
             }
         }
-        std::thread::Builder::new()
-            .stack_size(1024 * 1024)
-            .spawn(move || measure(f))
-            .unwrap()
-            .join()
-            .unwrap()
+        call(f);
+        // SAFETY: as above, and the bytes were written before.
+        let untouched = (low..high)
+            .take_while(|&a| unsafe { ptr::read_volatile(a as *const u8) } == PATTERN)
+            .count();
+        top - (low + untouched)
+    }
+
+    #[inline(never)]
+    fn call(f: impl FnOnce()) {
+        f();
+    }
+
+    fn on_large_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+        thread::scope(|scope| {
+            thread::Builder::new()
+                .stack_size(1024 * 1024)
+                .spawn_scoped(scope, f)
+                .unwrap()
+                .join()
+                .unwrap()
+        })
     }
 
     #[inline(never)]
@@ -174,42 +211,52 @@ mod stack {
 
     #[test]
     fn the_stack_measurement_works() {
-        let used = stack_use(uses_eight_kilobytes);
+        let used = on_large_stack(|| stack_use(uses_eight_kilobytes));
         assert!((8 * 1024..12 * 1024).contains(&used), "measured {used}");
     }
 
-    fn write_packets() {
-        static PCM: [i16; SAMPLES] = [0; SAMPLES];
-        let mut packetizer = Packetizer::new(FORMAT, 96, 1, 0, 0).unwrap();
-        let mut out = [0u8; HEADER_LEN + SAMPLES * 2];
-        for _ in 0..10 {
-            packetizer
-                .write(black_box(&PCM), black_box(&mut out))
-                .unwrap();
-        }
-    }
-
     #[test]
-    fn packets_fit_the_source_thread_stack() {
-        let used = stack_use(write_packets);
-        println!("stack for writing packets: {used} bytes");
-        assert!(used <= 4 * 1024, "used {used} bytes, budget is 4096");
+    fn the_network_thread_fits_its_stack() {
+        let _serial = SERIAL.lock();
+        let (stream, input) = Stream::new().audio_input(FORMAT);
+        let mut server = RtspServer::new(config());
+        server.add("/mic0", stream).unwrap();
+        // Includes opening the sockets and reserving the memory.
+        let used = on_large_stack(|| {
+            stack_use(|| {
+                server
+                    .run(|handle| {
+                        thread::spawn(move || {
+                            let done = std::sync::atomic::AtomicBool::new(false);
+                            thread::scope(|scope| {
+                                scope.spawn(|| {
+                                    while !done.load(Ordering::Relaxed) {
+                                        input.write(&[0; SAMPLES]);
+                                        thread::sleep(Duration::from_millis(2));
+                                    }
+                                });
+                                use_the_server(handle.address());
+                                done.store(true, Ordering::Relaxed);
+                            });
+                            handle.stop();
+                        });
+                    })
+                    .unwrap();
+            })
+        });
+        println!("stack of the network thread: {used} bytes");
+        assert!(used <= 6 * 1024, "used {used} of 8192 bytes");
     }
 
-    fn answer_requests() {
-        // The network thread keeps its buffers elsewhere, so `out` is static.
-        static OUT: std::sync::Mutex<[u8; MAX_RESPONSE_LEN]> =
-            std::sync::Mutex::new([0; MAX_RESPONSE_LEN]);
-        run_dialog(&streams(), &mut *OUT.lock().unwrap());
-    }
-
+    /// What the source thread runs besides the source itself.
     #[test]
-    fn requests_fit_the_network_thread_stack() {
-        let used = stack_use(answer_requests);
-        println!("stack for answering requests: {used} bytes");
-        assert!(
-            used <= 4 * 1024,
-            "used {used} bytes, half of the 8 KB budget"
-        );
+    fn writing_samples_needs_little_stack() {
+        let _serial = SERIAL.lock();
+        let (handle, input) = server(config());
+        let _client = Client::play_udp(handle.address(), "/mic0");
+        let used = on_large_stack(|| stack_use(|| input.write(&[0; 5 * SAMPLES])));
+        handle.stop();
+        println!("stack for writing samples: {used} bytes");
+        assert!(used <= 1024, "used {used} bytes");
     }
 }

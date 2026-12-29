@@ -4,7 +4,7 @@ use std::net::IpAddr;
 use super::request::{Method, ParseError, Request};
 use super::response::{Buffer, Counter, Status};
 use super::transport::{Accepted, Transport};
-use super::{sdp, MAX_URI_LEN, SESSION_TIMEOUT_SECS};
+use super::{sdp, MAX_URI_LEN};
 use crate::AudioFormat;
 
 const METHODS: &str = "OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN, GET_PARAMETER";
@@ -31,6 +31,8 @@ pub struct Context<'a> {
     pub server: IpAddr,
     /// UDP ports for RTP and RTCP, or `None` if only TCP is available.
     pub udp_ports: Option<(u16, u16)>,
+    /// Seconds without a sign of life after which a session ends.
+    pub timeout_secs: u32,
 }
 
 /// What the network part has to do after sending a response.
@@ -110,6 +112,16 @@ impl Connection {
         }
     }
 
+    /// Answers a client that the server has no room for.
+    pub fn busy(out: &mut [u8]) -> Reply {
+        refuse(
+            Status::Unavailable,
+            None,
+            Event::Close,
+            &mut Buffer::new(out),
+        )
+    }
+
     /// Answers input that could not be parsed. The connection must be closed.
     pub fn reject(error: ParseError, out: &mut [u8]) -> Reply {
         let status = match error {
@@ -186,7 +198,7 @@ impl Connection {
                 };
                 out.start(Status::Ok, Some(request.cseq))?;
                 write!(out, "Transport: {accepted}\r\n")?;
-                self.write_session(out)?;
+                self.write_session(context, out)?;
                 out.end()?;
             }
             Method::Play => {
@@ -195,7 +207,7 @@ impl Connection {
                     event = Event::Play { stream, transport };
                 }
                 out.start(Status::Ok, Some(request.cseq))?;
-                self.write_session(out)?;
+                self.write_session(context, out)?;
                 out.end()?;
             }
             Method::Teardown => {
@@ -209,7 +221,7 @@ impl Connection {
             Method::GetParameter => {
                 out.start(Status::Ok, Some(request.cseq))?;
                 if self.state != State::Idle {
-                    self.write_session(out)?;
+                    self.write_session(context, out)?;
                 }
                 out.end()?;
             }
@@ -245,11 +257,11 @@ impl Connection {
             && u64::from_str_radix(id, 16) == Ok(self.session)
     }
 
-    fn write_session(&self, out: &mut Buffer) -> fmt::Result {
+    fn write_session(&self, context: &Context, out: &mut Buffer) -> fmt::Result {
         write!(
             out,
-            "Session: {:016x};timeout={SESSION_TIMEOUT_SECS}\r\n",
-            self.session
+            "Session: {:016x};timeout={}\r\n",
+            self.session, context.timeout_secs
         )
     }
 }

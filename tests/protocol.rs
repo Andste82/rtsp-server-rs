@@ -48,6 +48,7 @@ impl Client {
             streams: &self.streams,
             server: self.server,
             udp_ports: self.udp_ports,
+            timeout_secs: 60,
         };
         let reply = match parse(input.as_bytes()) {
             Ok(Some(parsed)) => match parsed.message {
@@ -323,6 +324,7 @@ fn a_full_buffer_never_leaves_half_a_response() {
         streams: &streams,
         server: Ipv4Addr::LOCALHOST.into(),
         udp_ports: Some((1, 2)),
+        timeout_secs: 60,
     };
     for size in 0..MAX_RESPONSE_LEN {
         let mut connection = Connection::new(SESSION);
@@ -365,6 +367,7 @@ fn corrupted_requests_never_cause_a_panic() {
         streams: &streams,
         server: Ipv4Addr::LOCALHOST.into(),
         udp_ports: Some((1, 2)),
+        timeout_secs: 60,
     };
     let mut random = Random(0x5eed);
     let mut connection = Connection::new(SESSION);
