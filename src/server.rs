@@ -8,6 +8,7 @@ use std::time::Duration;
 use crate::channel::Channel;
 use crate::memory::{buffer, list};
 use crate::network::Network;
+use crate::password::Password;
 use crate::protocol::StreamInfo;
 use crate::random::random;
 use crate::ring::Ring;
@@ -38,6 +39,9 @@ pub struct ServerConfig {
     /// Clients are disconnected after this time without a sign of life. 60
     /// seconds by default, at least one second.
     pub session_timeout: Duration,
+    /// Password for all streams. Without one, the default, everybody who
+    /// reaches the server can listen.
+    pub password: Option<Password>,
     /// Stack of the network thread, 8 KB by default. Desktop systems round it
     /// up. Raise it if the installed logger needs more.
     pub stack_size: usize,
@@ -50,6 +54,7 @@ impl Default for ServerConfig {
             udp_port: 0,
             max_clients: 3,
             session_timeout: Duration::from_secs(60),
+            password: None,
             stack_size: 8 * 1024,
         }
     }
@@ -205,6 +210,7 @@ impl RtspServer {
             address: network.address()?,
             streams: streams.into_boxed_slice(),
             channels: channels.into_boxed_slice(),
+            password: Mutex::new(self.config.password),
             stopping: AtomicBool::new(false),
             stopped: Mutex::new(false),
             stopped_changed: Condvar::new(),
@@ -268,6 +274,7 @@ pub(crate) struct Shared {
     pub(crate) streams: Box<[StreamInfo]>,
     /// In the same order as `streams`.
     pub(crate) channels: Box<[Arc<Channel>]>,
+    pub(crate) password: Mutex<Option<Password>>,
     pub(crate) stopping: AtomicBool,
     stopped: Mutex<bool>,
     stopped_changed: Condvar,
@@ -344,6 +351,15 @@ impl ServerHandle {
                 clients: channel.clients(),
                 dropped_packets: channel.dropped(),
             })
+    }
+
+    /// Changes the password, or opens the server with `None`.
+    ///
+    /// If it differs from the current one, all clients are disconnected and
+    /// have to log in again.
+    pub fn set_password(&self, password: Option<Password>) {
+        *lock(&self.shared.password) = password;
+        self.shared.signal.raise();
     }
 
     /// Stops the server and waits until all clients are disconnected, all

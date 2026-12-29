@@ -33,6 +33,14 @@ pub fn server(config: ServerConfig) -> (ServerHandle, AudioInput) {
     (server.start().unwrap(), input)
 }
 
+fn md5(text: &str) -> String {
+    use md5::Digest;
+    md5::Md5::digest(text)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// Waits up to five seconds for a condition.
 #[track_caller]
 pub fn eventually(what: &str, mut condition: impl FnMut() -> bool) {
@@ -47,6 +55,9 @@ pub struct Client {
     pub socket: TcpStream,
     udp: Option<(UdpSocket, UdpSocket)>,
     path: String,
+    /// `user` and `password`, if the path was `user:password@/path`.
+    login: Option<(String, String)>,
+    nonce: String,
     session: String,
     cseq: u32,
     /// Latest RTCP packet that arrived on the RTSP connection.
@@ -84,10 +95,16 @@ impl Client {
         socket
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
+        let (login, path) = match path.split_once('@') {
+            Some((login, path)) => (login.split_once(':'), path),
+            None => (None, path),
+        };
         Self {
             socket,
             udp: None,
             path: path.into(),
+            login: login.map(|(user, password)| (user.into(), password.into())),
+            nonce: String::new(),
             session: String::new(),
             cseq: 0,
             last_report: None,
@@ -146,6 +163,16 @@ impl Client {
         if !self.session.is_empty() {
             text += &format!("Session: {}\r\n", self.session);
         }
+        if let Some((user, password)) = self.login.as_ref().filter(|_| !self.nonce.is_empty()) {
+            let secret = md5(&format!("{user}:RTSP server:{password}"));
+            let request = md5(&format!("{method}:rtsp://test{}", self.path));
+            let response = md5(&format!("{secret}:{}:{request}", self.nonce));
+            text += &format!(
+                "Authorization: Digest username=\"{user}\", realm=\"RTSP server\", \
+                 nonce=\"{}\", uri=\"rtsp://test{}\", response=\"{response}\"\r\n",
+                self.nonce, self.path
+            );
+        }
         self.socket.write_all((text + "\r\n").as_bytes()).unwrap();
     }
 
@@ -154,7 +181,17 @@ impl Client {
     pub fn request(&mut self, method: &str, headers: &str) -> String {
         self.send(method, headers);
         let response = self.response();
-        assert!(response.contains(&format!("\r\nCSeq: {}\r\n", self.cseq)));
+        assert!(
+            response.contains(&format!("\r\nCSeq: {}\r\n", self.cseq)),
+            "{response}"
+        );
+        if let Some((_, nonce)) = response.split_once("nonce=\"") {
+            let nonce = nonce.split('"').next().unwrap();
+            if self.login.is_some() && nonce != self.nonce {
+                self.nonce = nonce.into();
+                return self.request(method, headers);
+            }
+        }
         response
     }
 

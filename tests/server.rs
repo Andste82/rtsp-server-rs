@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use rtsp_server::{
-    AudioFormat, AudioInput, AudioSource, Error, RtspServer, ServerConfig, ServerHandle,
+    AudioFormat, AudioInput, AudioSource, Error, Password, RtspServer, ServerConfig, ServerHandle,
     SourceError, Stream,
 };
 
@@ -451,6 +451,42 @@ fn dropping_the_input_disconnects_its_clients() {
     drop(input);
     assert_eq!(client.packet().samples[0], 9, "the last packet arrives");
     assert!(client.is_closed());
+    handle.stop();
+}
+
+#[test]
+fn the_password_can_change_at_any_time() {
+    let (handle, input) = server(ServerConfig {
+        password: Some(Password::new("me", "one")),
+        ..config()
+    });
+    let address = handle.address();
+    let is_refused = |path| {
+        let response = Client::connect(address, path).request("DESCRIBE", "");
+        assert!(response.starts_with("RTSP/1.0 401") || response.starts_with("RTSP/1.0 200"));
+        response.starts_with("RTSP/1.0 401")
+    };
+    assert!(is_refused("/mic0"));
+    assert!(is_refused("me:two@/mic0"));
+    let mut client = Client::play_udp(address, "me:one@/mic0");
+    input.write(&[1; SAMPLES]);
+    assert_eq!(client.packet().samples[0], 1);
+
+    // The same password again changes nothing.
+    handle.set_password(Some(Password::new("me", "one")));
+    assert!(client.request("GET_PARAMETER", "").contains("200 OK"));
+
+    let stored = Password::new("me", "two").hash();
+    handle.set_password(Some(Password::from_hash(stored)));
+    assert!(client.is_closed(), "has to log in again");
+    assert!(is_refused("me:one@/mic0"));
+    let mut client = Client::play_tcp(address, "me:two@/mic0");
+    input.write(&[2; SAMPLES]);
+    assert_eq!(client.packet().samples[0], 2);
+
+    handle.set_password(None);
+    assert!(client.is_closed());
+    assert!(!is_refused("/mic0"));
     handle.stop();
 }
 

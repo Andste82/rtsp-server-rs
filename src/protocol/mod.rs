@@ -6,6 +6,7 @@
 //! Nothing in here allocates memory. Requests are borrowed from the receive
 //! buffer and responses are written straight into the send buffer.
 
+mod authorization;
 mod connection;
 mod request;
 mod response;

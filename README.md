@@ -2,7 +2,7 @@
 
 A lean RTSP server library in Rust. It runs on Windows and Linux and is designed to be frugal enough for small embedded devices.
 
-**Status:** early development. Audio streaming over UDP and TCP works, the password is still missing. See the [plan](docs/plan.md) for scope, memory budget and milestones.
+**Status:** early development. All features of version 0.1 work, the endurance test is still missing. See the [plan](docs/plan.md) for scope, memory budget and milestones.
 
 ## Goals
 
@@ -38,6 +38,12 @@ impl AudioSource for Microphone {
 let mut server = RtspServer::new(ServerConfig { max_clients: 3, ..Default::default() });
 server.add("/mic0", Stream::new().audio(microphone))?;
 let handle = server.start()?;
+```
+
+With a password, listeners have to log in at `rtsp://me:secret@<address>:8554/mic0`. It can be changed at any time with `handle.set_password(..)`.
+
+```rust
+let config = ServerConfig { password: Some(Password::new("me", "secret")), ..Default::default() };
 ```
 
 If the same audio is needed elsewhere, the application can write samples into an `AudioInput` instead. Both ways are described in the [plan](docs/plan.md#interface).

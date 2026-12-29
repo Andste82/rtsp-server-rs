@@ -9,15 +9,24 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::*;
+use rtsp_server::{Password, ServerConfig};
 
 const SECONDS: usize = 3;
 /// Every sample is higher than the previous one by this amount, so lost,
 /// repeated or damaged audio is visible in every single sample.
 const STEP: i16 = 7;
 
-fn play(transport: &str) {
-    let (handle, input) = server(config());
-    let url = format!("rtsp://{}/mic0", handle.address());
+fn protected() -> ServerConfig {
+    ServerConfig {
+        password: Some(Password::new("me", "p@ss word")),
+        ..config()
+    }
+}
+
+fn play(transport: &str, config: ServerConfig) {
+    let login = config.password.map_or("", |_| "me:p%40ss%20word@");
+    let (handle, input) = server(config);
+    let url = format!("rtsp://{login}{}/mic0", handle.address());
     let done = AtomicBool::new(false);
     let output = thread::scope(|scope| {
         scope.spawn(|| {
@@ -71,11 +80,40 @@ fn play(transport: &str) {
 #[test]
 #[ignore = "needs ffmpeg"]
 fn ffmpeg_plays_over_udp() {
-    play("udp");
+    play("udp", config());
 }
 
 #[test]
 #[ignore = "needs ffmpeg"]
 fn ffmpeg_plays_over_tcp() {
-    play("tcp");
+    play("tcp", config());
+}
+
+#[test]
+#[ignore = "needs ffmpeg"]
+fn ffmpeg_logs_in_over_udp() {
+    play("udp", protected());
+}
+
+#[test]
+#[ignore = "needs ffmpeg"]
+fn ffmpeg_logs_in_over_tcp() {
+    play("tcp", protected());
+}
+
+#[test]
+#[ignore = "needs ffmpeg"]
+fn ffmpeg_is_refused_without_the_password() {
+    let (handle, _input) = server(protected());
+    for login in ["", "me:wrong@"] {
+        let output = Command::new("ffmpeg")
+            .args(["-nostdin", "-loglevel", "error", "-i"])
+            .arg(format!("rtsp://{login}{}/mic0", handle.address()))
+            .args(["-t", "1", "-f", "null", "-"])
+            .output()
+            .expect("ffmpeg must be installed");
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success() && log.contains("401"), "{log}");
+    }
+    handle.stop();
 }

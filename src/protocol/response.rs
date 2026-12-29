@@ -5,6 +5,7 @@ use core::fmt::{self, Write};
 pub(super) enum Status {
     Ok,
     BadRequest,
+    Unauthorized,
     NotFound,
     RequestTooLarge,
     UriTooLong,
@@ -23,6 +24,7 @@ impl Status {
         match self {
             Self::Ok => "200 OK",
             Self::BadRequest => "400 Bad Request",
+            Self::Unauthorized => "401 Unauthorized",
             Self::NotFound => "404 Not Found",
             Self::RequestTooLarge => "413 Request Entity Too Large",
             Self::UriTooLong => "414 Request-URI Too Large",

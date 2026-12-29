@@ -4,12 +4,14 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::memory::{buffer, list};
+use crate::password::Password;
 use crate::protocol::{
     parse, Connection, Context, Event, Message, Transport, MAX_REQUEST_LEN, MAX_RESPONSE_LEN,
 };
 use crate::random::random;
 use crate::rtp::HEADER_LEN;
 use crate::server::{ServerConfig, Shared};
+use crate::signal::lock;
 use crate::{rtcp, Error};
 
 /// How often the sockets are checked while there is no audio to send.
@@ -34,6 +36,8 @@ pub(crate) struct Network {
     rtcp: UdpSocket,
     udp_ports: (u16, u16),
     timeout: Duration,
+    /// The password all current clients know.
+    password: Option<Password>,
     slots: Box<[Slot]>,
     /// A client that found no free slot. It is refused only after one more
     /// round, because it may be the successor of one that has just left.
@@ -115,6 +119,7 @@ impl Network {
             rtp,
             rtcp,
             timeout: config.session_timeout,
+            password: config.password,
             slots: slots.into_boxed_slice(),
             waiting: None,
             refused: None,
@@ -131,12 +136,14 @@ impl Network {
         while !shared.stopping.load(Ordering::Acquire) {
             let now = Instant::now();
             self.receive_udp(now);
+            self.update_password(shared);
 
             let mut round = Round {
                 rtp: &self.rtp,
                 rtcp: &self.rtcp,
                 udp_ports: self.udp_ports,
                 timeout: self.timeout,
+                password: self.password.as_ref(),
                 scratch: &mut self.scratch,
                 shared,
                 now,
@@ -158,6 +165,17 @@ impl Network {
                 } else {
                     IDLE_INTERVAL
                 });
+            }
+        }
+    }
+
+    /// Applies a changed password. Whoever listens has to log in again.
+    fn update_password(&mut self, shared: &Shared) {
+        let password = *lock(&shared.password);
+        if self.password != password {
+            self.password = password;
+            for slot in &mut self.slots {
+                slot.disconnect(shared, "the password has changed");
             }
         }
     }
@@ -262,6 +280,7 @@ struct Round<'a> {
     rtcp: &'a UdpSocket,
     udp_ports: (u16, u16),
     timeout: Duration,
+    password: Option<&'a Password>,
     scratch: &'a mut [u8],
     shared: &'a Shared,
     now: Instant,
@@ -307,7 +326,7 @@ impl Client {
             server: socket.local_addr()?.ip().to_canonical(),
             socket,
             peer,
-            connection: Connection::new(random()),
+            connection: Connection::new(random(), random()),
             received: 0,
             skip: 0,
             unsent: 0..0,
@@ -416,6 +435,7 @@ impl Client {
                                 server: self.server,
                                 udp_ports: Some(round.udp_ports),
                                 timeout_secs: round.timeout.as_secs() as u32,
+                                password: round.password,
                             };
                             self.connection.handle(&request, &context, send)
                         }

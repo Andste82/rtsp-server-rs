@@ -13,7 +13,9 @@ use std::thread;
 use std::time::Duration;
 
 use common::*;
-use rtsp_server::{AudioFormat, AudioSource, RtspServer, ServerConfig, SourceError, Stream};
+use rtsp_server::{
+    AudioFormat, AudioSource, Password, RtspServer, ServerConfig, SourceError, Stream,
+};
 
 struct Counting;
 
@@ -75,10 +77,19 @@ impl AudioSource for Silence {
     }
 }
 
+const LOGIN: &str = "me:secret@/mic0";
+
+fn protected() -> ServerConfig {
+    ServerConfig {
+        password: Some(Password::new("me", "secret")),
+        ..config()
+    }
+}
+
 /// Uses everything a client can: both transports, all methods and errors.
 fn use_the_server(address: std::net::SocketAddr) {
-    let mut udp = Client::play_udp(address, "/mic0");
-    let mut tcp = Client::play_tcp(address, "/mic0");
+    let mut udp = Client::play_udp(address, LOGIN);
+    let mut tcp = Client::play_tcp(address, LOGIN);
     for _ in 0..100 {
         udp.packet();
         tcp.packet();
@@ -89,7 +100,7 @@ fn use_the_server(address: std::net::SocketAddr) {
     for method in ["OPTIONS", "DESCRIBE", "GET_PARAMETER", "PAUSE", "SETUP"] {
         udp.request(method, "");
     }
-    let mut refused = Client::connect(address, "/mic0");
+    let mut refused = Client::connect(address, LOGIN);
     std::io::Write::write_all(&mut refused.socket, b"nonsense\r\n\r\n").unwrap();
     assert!(refused.response().starts_with("RTSP/1.0 400"));
     udp.request("TEARDOWN", "");
@@ -98,7 +109,7 @@ fn use_the_server(address: std::net::SocketAddr) {
 #[test]
 fn a_running_server_uses_no_heap() {
     let _serial = SERIAL.lock();
-    let mut server = RtspServer::new(config());
+    let mut server = RtspServer::new(protected());
     let stream = Stream::new().source_stack_size(64 * 1024).audio(Silence);
     server.add("/mic0", stream).unwrap();
     let handle = server.start().unwrap();
@@ -219,7 +230,7 @@ mod stack {
     fn the_network_thread_fits_its_stack() {
         let _serial = SERIAL.lock();
         let (stream, input) = Stream::new().audio_input(FORMAT);
-        let mut server = RtspServer::new(config());
+        let mut server = RtspServer::new(protected());
         server.add("/mic0", stream).unwrap();
         // Includes opening the sockets and reserving the memory.
         let used = on_large_stack(|| {

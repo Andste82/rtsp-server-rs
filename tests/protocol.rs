@@ -6,9 +6,10 @@ use rtsp_server::protocol::{
     parse, Connection, Context, Event, Message, ParseError, StreamInfo, Transport, MAX_REQUEST_LEN,
     MAX_RESPONSE_LEN, MAX_URI_LEN,
 };
-use rtsp_server::AudioFormat;
+use rtsp_server::{AudioFormat, Password};
 
 const SESSION: u64 = 0x00ab_cdef_0123_4567;
+const NONCE: u64 = 0x0123_4567_89ab_cdef;
 const SESSION_TEXT: &str = "00abcdef01234567";
 const UDP: &str = "Transport: RTP/AVP;unicast;client_port=5000-5001\r\n";
 
@@ -30,15 +31,17 @@ struct Client {
     connection: Connection,
     server: IpAddr,
     udp_ports: Option<(u16, u16)>,
+    password: Option<Password>,
 }
 
 impl Client {
     fn new() -> Self {
         Self {
             streams: streams(),
-            connection: Connection::new(SESSION),
+            connection: Connection::new(SESSION, NONCE),
             server: Ipv4Addr::new(192, 0, 2, 1).into(),
             udp_ports: Some((6970, 6971)),
+            password: None,
         }
     }
 
@@ -49,6 +52,7 @@ impl Client {
             server: self.server,
             udp_ports: self.udp_ports,
             timeout_secs: 60,
+            password: self.password.as_ref(),
         };
         let reply = match parse(input.as_bytes()) {
             Ok(Some(parsed)) => match parsed.message {
@@ -281,6 +285,80 @@ fn unsupported_requests_get_the_right_status() {
     assert_status(&text, "414 Request-URI Too Large");
 }
 
+fn md5(text: &str) -> String {
+    use md5::Digest;
+    md5::Md5::digest(text)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Logs in like a player, with a hash computed independently of the server.
+fn login(password: &str, nonce: &str, method: &str) -> String {
+    let secret = md5(&format!("me:RTSP server:{password}"));
+    let request = md5(&format!("{method}:rtsp://h/mic0"));
+    let response = md5(&format!("{secret}:{nonce}:{request}"));
+    format!(
+        "Authorization: Digest username=\"me\", realm=\"RTSP server\", \
+         nonce=\"{nonce}\", uri=\"rtsp://h/mic0\", response=\"{response}\"\r\n"
+    )
+}
+
+#[test]
+fn a_password_protects_everything_but_options() {
+    const NONCE: &str = "0123456789abcdef";
+    let mut client = Client::new();
+    client.password = Some(Password::new("me", "secret"));
+    let challenge = "\r\nWWW-Authenticate: Digest realm=\"RTSP server\", \
+                     nonce=\"0123456789abcdef\"\r\n";
+
+    assert_status(&client.send("OPTIONS", "/mic0", "").0, "200 OK");
+    for method in [
+        "DESCRIBE",
+        "SETUP",
+        "PLAY",
+        "TEARDOWN",
+        "GET_PARAMETER",
+        "PAUSE",
+    ] {
+        for target in ["/mic0", "/unknown"] {
+            let basic = "Authorization: Basic bWU6c2VjcmV0\r\n".to_string();
+            let wrong = login("Secret", NONCE, method);
+            let other_method = login("secret", NONCE, "OPTIONS");
+            for headers in [String::new(), basic, wrong, other_method] {
+                let (text, event) = client.send(method, target, &headers);
+                assert_status(&text, "401 Unauthorized");
+                assert!(text.contains(challenge), "{text}");
+                assert_eq!(event, Event::None);
+            }
+        }
+    }
+
+    // Right password, but a nonce from another connection.
+    let old = login("secret", "ffffffffffffffff", "DESCRIBE");
+    let (text, _) = client.send("DESCRIBE", "/mic0", &old);
+    assert_status(&text, "401 Unauthorized");
+    assert!(text.contains(", stale=true\r\n"));
+
+    let mut request = |method, headers: &str| {
+        let headers = login("secret", NONCE, method) + headers;
+        client.send(method, "/mic0", &headers)
+    };
+    assert_status(&request("DESCRIBE", "").0, "200 OK");
+    assert_status(&request("SETUP", UDP).0, "200 OK");
+    let session = format!("Session: {SESSION_TEXT}\r\n");
+    let (text, event) = request("PLAY", &session);
+    assert_status(&text, "200 OK");
+    assert!(matches!(event, Event::Play { stream: 0, .. }));
+
+    // The session id alone is not enough, and a login does not replace it.
+    let (text, event) = client.send("TEARDOWN", "/mic0", &session);
+    assert_status(&text, "401 Unauthorized");
+    assert_eq!(event, Event::None);
+    let (text, _) = client.send("TEARDOWN", "/mic0", &login("secret", NONCE, "TEARDOWN"));
+    assert_status(&text, "454 Session Not Found");
+}
+
 #[test]
 fn unreadable_input_closes_the_connection() {
     let (text, event) = Client::new().raw("nonsense\r\n\r\n");
@@ -325,9 +403,10 @@ fn a_full_buffer_never_leaves_half_a_response() {
         server: Ipv4Addr::LOCALHOST.into(),
         udp_ports: Some((1, 2)),
         timeout_secs: 60,
+        password: None,
     };
     for size in 0..MAX_RESPONSE_LEN {
-        let mut connection = Connection::new(SESSION);
+        let mut connection = Connection::new(SESSION, NONCE);
         let mut out = vec![0; size];
         let reply = connection.handle(&request, &context, &mut out);
         let text = std::str::from_utf8(&out[..reply.len]).unwrap();
@@ -360,17 +439,23 @@ fn corrupted_requests_never_cause_a_panic() {
         format!("GET_PARAMETER / RTSP/1.0\r\nCSeq: 5\r\nContent-Length: 2\r\n{session}\r\nab"),
         format!("TEARDOWN rtsp://h/mic0 RTSP/1.0\r\nCSeq: 6\r\n{session}\r\n"),
         "$\x01\x00\x04abcd".to_string(),
+        format!(
+            "PLAY rtsp://h/mic0 RTSP/1.0\r\nCSeq: 4\r\n{session}{}\r\n",
+            login("secret", "0123456789abcdef", "PLAY")
+        ),
     ];
     let interesting = b"\r\n\0 :;,=-/$\xff9A";
+    let password = Password::new("me", "secret");
     let streams = streams();
     let context = Context {
         streams: &streams,
         server: Ipv4Addr::LOCALHOST.into(),
         udp_ports: Some((1, 2)),
         timeout_secs: 60,
+        password: Some(&password),
     };
     let mut random = Random(0x5eed);
-    let mut connection = Connection::new(SESSION);
+    let mut connection = Connection::new(SESSION, NONCE);
     let (mut answered, mut refused) = (0, 0);
 
     for _ in 0..200_000 {

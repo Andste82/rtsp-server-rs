@@ -31,6 +31,19 @@ impl Method {
             _ => Self::Other,
         }
     }
+
+    /// The name as sent, or nothing for unknown methods.
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Options => "OPTIONS",
+            Self::Describe => "DESCRIBE",
+            Self::Setup => "SETUP",
+            Self::Play => "PLAY",
+            Self::Teardown => "TEARDOWN",
+            Self::GetParameter => "GET_PARAMETER",
+            Self::Other => "",
+        }
+    }
 }
 
 /// The parts of a request that the server uses.
@@ -50,6 +63,8 @@ pub struct Request<'a> {
     pub transport: Option<&'a str>,
     /// Raw `Require` header.
     pub require: Option<&'a str>,
+    /// Raw `Authorization` header.
+    pub authorization: Option<&'a str>,
 }
 
 /// One item at the start of the receive buffer.
@@ -142,6 +157,7 @@ fn parse_head<'a>(lines: &mut Lines<'a>) -> Result<Option<(Request<'a>, usize)>,
         session: None,
         transport: None,
         require: None,
+        authorization: None,
     };
     let mut cseq = None;
     let mut body = None;
@@ -163,6 +179,8 @@ fn parse_head<'a>(lines: &mut Lines<'a>) -> Result<Option<(Request<'a>, usize)>,
             set_once(&mut request.session, id)?;
         } else if name.eq_ignore_ascii_case("Transport") {
             set_once(&mut request.transport, value)?;
+        } else if name.eq_ignore_ascii_case("Authorization") {
+            set_once(&mut request.authorization, value)?;
         } else if name.eq_ignore_ascii_case("Require") {
             request.require = Some(value);
         }
@@ -245,6 +263,7 @@ mod tests {
                 session: Some("1f"),
                 transport: Some("RTP/AVP;unicast;client_port=5000-5001"),
                 require: None,
+                authorization: None,
             }
         );
     }

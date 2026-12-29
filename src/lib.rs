@@ -23,6 +23,7 @@ mod error;
 mod format;
 mod memory;
 mod network;
+mod password;
 #[doc(hidden)]
 pub mod protocol;
 mod random;
@@ -36,6 +37,7 @@ mod stream;
 
 pub use error::Error;
 pub use format::AudioFormat;
+pub use password::Password;
 pub use server::{RtspServer, ServerConfig, ServerHandle, StreamStatus};
 pub use source::{AudioSource, SourceError};
 pub use stream::{AudioInput, Stream};

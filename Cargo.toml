@@ -12,6 +12,11 @@ name = "rtsp_server"
 
 [dependencies]
 log = "0.4"
+# Version 0.11 needs a newer Rust.
+md-5 = { version = "0.10.6", default-features = false }
+
+[dev-dependencies]
+md-5 = { version = "0.10.6", default-features = false }
 
 [profile.release]
 opt-level = "s"

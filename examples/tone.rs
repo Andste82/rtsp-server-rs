@@ -1,10 +1,15 @@
 //! Serves a 440 Hz test tone at `rtsp://localhost:8554/tone`.
 //!
 //! `cargo run --release --example tone`
+//!
+//! With a user name and a password, listeners have to log in:
+//! `cargo run --release --example tone -- me secret`
 
 use std::time::{Duration, Instant};
 
-use rtsp_server::{AudioFormat, AudioSource, RtspServer, ServerConfig, SourceError, Stream};
+use rtsp_server::{
+    AudioFormat, AudioSource, Password, RtspServer, ServerConfig, SourceError, Stream,
+};
 
 struct Tone {
     phase: f32,
@@ -43,7 +48,15 @@ fn main() -> Result<(), rtsp_server::Error> {
         phase: 0.0,
         next: Instant::now(),
     };
-    let mut server = RtspServer::new(ServerConfig::default());
+    let mut arguments = std::env::args().skip(1);
+    let password = match (arguments.next(), arguments.next()) {
+        (Some(user), Some(password)) => Some(Password::new(&user, &password)),
+        _ => None,
+    };
+    let mut server = RtspServer::new(ServerConfig {
+        password,
+        ..Default::default()
+    });
     server.add("/tone", Stream::new().audio(tone))?;
     server.run(|handle| println!("rtsp://localhost:{}/tone", handle.address().port()))
 }

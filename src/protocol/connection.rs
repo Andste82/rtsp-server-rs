@@ -1,11 +1,12 @@
 use core::fmt::{self, Write};
 use std::net::IpAddr;
 
+use super::authorization::{self, Outcome};
 use super::request::{Method, ParseError, Request};
 use super::response::{Buffer, Counter, Status};
 use super::transport::{Accepted, Transport};
 use super::{sdp, MAX_URI_LEN};
-use crate::AudioFormat;
+use crate::{AudioFormat, Password};
 
 const METHODS: &str = "OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN, GET_PARAMETER";
 
@@ -33,6 +34,8 @@ pub struct Context<'a> {
     pub udp_ports: Option<(u16, u16)>,
     /// Seconds without a sign of life after which a session ends.
     pub timeout_secs: u32,
+    /// Required for everything except OPTIONS, or `None` for an open server.
+    pub password: Option<&'a Password>,
 }
 
 /// What the network part has to do after sending a response.
@@ -74,17 +77,20 @@ enum State {
 #[derive(Debug)]
 pub struct Connection {
     session: u64,
+    nonce: Nonce,
     state: State,
 }
 
 impl Connection {
     /// Creates the state for a new client.
     ///
-    /// `session` must be random, because knowing it is enough to control the
-    /// session.
-    pub fn new(session: u64) -> Self {
+    /// Both values must be random. Knowing `session` is enough to control the
+    /// session of an open server, and an old `nonce` could be used to log in
+    /// with a recorded request.
+    pub fn new(session: u64, nonce: u64) -> Self {
         Self {
             session,
+            nonce: Nonce::new(nonce),
             state: State::Idle,
         }
     }
@@ -139,6 +145,25 @@ impl Connection {
         out: &mut Buffer,
     ) -> Result<Result<Event, Status>, fmt::Error> {
         if let Err(status) = self.check(request) {
+            return Ok(Err(status));
+        }
+        if let Some(outcome) = self.refused_login(request, context) {
+            out.start(Status::Unauthorized, Some(request.cseq))?;
+            write!(
+                out,
+                "WWW-Authenticate: Digest realm=\"{}\", nonce=\"{}\"",
+                Password::REALM,
+                self.nonce.text()
+            )?;
+            if outcome == Outcome::Stale {
+                out.write_str(", stale=true")?;
+            }
+            out.write_str("\r\n")?;
+            out.end()?;
+            return Ok(Ok(Event::None));
+        }
+        // Only now, so that nobody can look for sessions without a login.
+        if let Err(status) = self.check_session(request) {
             return Ok(Err(status));
         }
         let mut event = Event::None;
@@ -241,6 +266,22 @@ impl Connection {
         if request.require.is_some() {
             return Err(Status::OptionNotSupported);
         }
+        Ok(())
+    }
+
+    /// Why a request needs a login, or `None` if it may continue.
+    fn refused_login(&self, request: &Request, context: &Context) -> Option<Outcome> {
+        // Clients ask for the methods first, often without a login.
+        let password = context
+            .password
+            .filter(|_| request.method != Method::Options)?;
+        let outcome = request.authorization.map_or(Outcome::Refused, |header| {
+            authorization::check(header, password, self.nonce.text(), request.method.name())
+        });
+        (outcome != Outcome::Accepted).then_some(outcome)
+    }
+
+    fn check_session(&self, request: &Request) -> Result<(), Status> {
         let needs_session = matches!(request.method, Method::Play | Method::Teardown);
         match request.session {
             Some(id) if !self.owns(id) => Err(Status::SessionNotFound),
@@ -263,6 +304,21 @@ impl Connection {
             "Session: {:016x};timeout={}\r\n",
             self.session, context.timeout_secs
         )
+    }
+}
+
+/// A number that belongs to one connection, as 16 hexadecimal digits.
+#[derive(Debug)]
+struct Nonce([u8; 16]);
+
+impl Nonce {
+    fn new(value: u64) -> Self {
+        let digit = |n: usize| b"0123456789abcdef"[(value >> (60 - 4 * n)) as usize & 15];
+        Self(core::array::from_fn(digit))
+    }
+
+    fn text(&self) -> &str {
+        core::str::from_utf8(&self.0).unwrap_or_default()
     }
 }
 
