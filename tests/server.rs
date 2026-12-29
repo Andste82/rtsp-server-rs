@@ -254,6 +254,28 @@ fn silent_clients_are_disconnected() {
 }
 
 #[test]
+fn clients_without_the_password_cannot_occupy_the_server() {
+    let (handle, input) = server(ServerConfig {
+        session_timeout: Duration::from_secs(1),
+        password: Some(Password::new("me", "secret")),
+        ..config()
+    });
+    let mut stranger = Client::connect(handle.address(), "/mic0");
+    let mut friend = Client::play_tcp(handle.address(), "me:secret@/mic0");
+    for _ in 0..12 {
+        thread::sleep(Duration::from_millis(200));
+        let _ = stranger
+            .socket
+            .write_all(b"OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n");
+        friend.send_rtcp();
+    }
+    assert!(stranger.is_closed());
+    input.write(&[1; SAMPLES]);
+    assert_eq!(friend.packet().samples[0], 1);
+    handle.stop();
+}
+
+#[test]
 fn clients_that_vanish_make_room() {
     let (handle, input) = server(ServerConfig {
         max_clients: 1,

@@ -307,8 +307,12 @@ fn login(password: &str, nonce: &str, method: &str) -> String {
 #[test]
 fn a_password_protects_everything_but_options() {
     const NONCE: &str = "0123456789abcdef";
-    let mut client = Client::new();
-    client.password = Some(Password::new("me", "secret"));
+    let protected = || {
+        let mut client = Client::new();
+        client.password = Some(Password::new("me", "secret"));
+        client
+    };
+    let mut client = protected();
     let challenge = "\r\nWWW-Authenticate: Digest realm=\"RTSP server\", \
                      nonce=\"0123456789abcdef\"\r\n";
 
@@ -326,7 +330,7 @@ fn a_password_protects_everything_but_options() {
             let wrong = login("Secret", NONCE, method);
             let other_method = login("secret", NONCE, "OPTIONS");
             for headers in [String::new(), basic, wrong, other_method] {
-                let (text, event) = client.send(method, target, &headers);
+                let (text, event) = protected().send(method, target, &headers);
                 assert_status(&text, "401 Unauthorized");
                 assert!(text.contains(challenge), "{text}");
                 assert_eq!(event, Event::None);
@@ -345,6 +349,7 @@ fn a_password_protects_everything_but_options() {
         client.send(method, "/mic0", &headers)
     };
     assert_status(&request("DESCRIBE", "").0, "200 OK");
+    assert_status(&request("PAUSE", "").0, "501 Not Implemented");
     assert_status(&request("SETUP", UDP).0, "200 OK");
     let session = format!("Session: {SESSION_TEXT}\r\n");
     let (text, event) = request("PLAY", &session);
@@ -357,6 +362,25 @@ fn a_password_protects_everything_but_options() {
     assert_eq!(event, Event::None);
     let (text, _) = client.send("TEARDOWN", "/mic0", &login("secret", NONCE, "TEARDOWN"));
     assert_status(&text, "454 Session Not Found");
+}
+
+#[test]
+fn guessing_passwords_closes_the_connection() {
+    let mut client = Client::new();
+    client.password = Some(Password::new("me", "secret"));
+    let mut guess = |password| {
+        let header = login(password, "0123456789abcdef", "DESCRIBE");
+        let (text, event) = client.send("DESCRIBE", "/mic0", &header);
+        (text.starts_with("RTSP/1.0 200"), event)
+    };
+    for _ in 0..4 {
+        assert_eq!(guess("wrong"), (false, Event::None));
+    }
+    assert_eq!(guess("secret"), (true, Event::None));
+    for _ in 0..4 {
+        assert_eq!(guess("wrong"), (false, Event::None));
+    }
+    assert_eq!(guess("wrong"), (false, Event::Close));
 }
 
 #[test]

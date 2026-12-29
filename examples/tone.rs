@@ -51,7 +51,11 @@ fn main() -> Result<(), rtsp_server::Error> {
     let mut arguments = std::env::args().skip(1);
     let password = match (arguments.next(), arguments.next()) {
         (Some(user), Some(password)) => Some(Password::new(&user, &password)),
-        _ => None,
+        (Some(_), None) => {
+            eprintln!("usage: tone [<user> <password>]");
+            std::process::exit(2);
+        }
+        (None, _) => None,
     };
     let mut server = RtspServer::new(ServerConfig {
         password,

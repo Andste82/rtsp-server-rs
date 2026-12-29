@@ -8,6 +8,9 @@ use super::transport::{Accepted, Transport};
 use super::{sdp, MAX_URI_LEN};
 use crate::{AudioFormat, Password};
 
+/// Wrong passwords after which the connection is closed.
+const MAX_WRONG_LOGINS: u8 = 5;
+
 const METHODS: &str = "OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN, GET_PARAMETER";
 
 /// What the protocol needs to know about a stream.
@@ -78,6 +81,8 @@ enum State {
 pub struct Connection {
     session: u64,
     nonce: Nonce,
+    logged_in: bool,
+    wrong_logins: u8,
     state: State,
 }
 
@@ -91,8 +96,15 @@ impl Connection {
         Self {
             session,
             nonce: Nonce::new(nonce),
+            logged_in: false,
+            wrong_logins: 0,
             state: State::Idle,
         }
+    }
+
+    /// Whether the client has proved that it knows the password.
+    pub fn is_logged_in(&self) -> bool {
+        self.logged_in
     }
 
     /// Answers a request. The response is written to `out`.
@@ -160,7 +172,9 @@ impl Connection {
             }
             out.write_str("\r\n")?;
             out.end()?;
-            return Ok(Ok(Event::None));
+            // Slows down programs that try many passwords.
+            let give_up = self.wrong_logins >= MAX_WRONG_LOGINS;
+            return Ok(Ok(if give_up { Event::Close } else { Event::None }));
         }
         // Only now, so that nobody can look for sessions without a login.
         if let Err(status) = self.check_session(request) {
@@ -270,15 +284,26 @@ impl Connection {
     }
 
     /// Why a request needs a login, or `None` if it may continue.
-    fn refused_login(&self, request: &Request, context: &Context) -> Option<Outcome> {
+    fn refused_login(&mut self, request: &Request, context: &Context) -> Option<Outcome> {
         // Clients ask for the methods first, often without a login.
         let password = context
             .password
             .filter(|_| request.method != Method::Options)?;
         let outcome = request.authorization.map_or(Outcome::Refused, |header| {
-            authorization::check(header, password, self.nonce.text(), request.method.name())
+            authorization::check(header, password, self.nonce.text(), request.method_name)
         });
-        (outcome != Outcome::Accepted).then_some(outcome)
+        match outcome {
+            Outcome::Accepted => {
+                self.logged_in = true;
+                self.wrong_logins = 0;
+                return None;
+            }
+            Outcome::Refused if request.authorization.is_some() => {
+                self.wrong_logins = self.wrong_logins.saturating_add(1);
+            }
+            _ => {}
+        }
+        Some(outcome)
     }
 
     fn check_session(&self, request: &Request) -> Result<(), Status> {

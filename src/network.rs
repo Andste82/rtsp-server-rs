@@ -18,6 +18,8 @@ use crate::{rtcp, Error};
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// The same while no client is connected.
 const IDLE_INTERVAL: Duration = Duration::from_millis(100);
+/// How long a client may stay connected without a login, if one is needed.
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a refused client gets to read the reason.
 const LINGER: Duration = Duration::from_secs(1);
 /// Channel number and length that precede packets on the RTSP connection.
@@ -71,6 +73,9 @@ struct Client {
     unsent: std::ops::Range<usize>,
     playing: Option<Playing>,
     last_sign_of_life: Instant,
+    /// Whether the server is open or the client has logged in. Others cannot
+    /// extend their time, so they cannot occupy all slots.
+    trusted: bool,
     /// Set when the client was refused: only the response is still sent.
     closing: Option<Instant>,
 }
@@ -214,7 +219,7 @@ impl Network {
             self.refused = Some((socket, now));
             return true;
         };
-        match Client::new(socket, peer, now) {
+        match Client::new(socket, peer, self.password.is_none(), now) {
             Ok(client) => {
                 log::info!("{peer} connected");
                 slot.client = Some(client);
@@ -317,7 +322,7 @@ impl Slot {
 }
 
 impl Client {
-    fn new(socket: TcpStream, peer: SocketAddr, now: Instant) -> io::Result<Self> {
+    fn new(socket: TcpStream, peer: SocketAddr, trusted: bool, now: Instant) -> io::Result<Self> {
         socket.set_nonblocking(true)?;
         // Audio packets must not wait for each other. Without this option they
         // may, but still arrive.
@@ -332,6 +337,7 @@ impl Client {
             unsent: 0..0,
             playing: None,
             last_sign_of_life: now,
+            trusted,
             closing: None,
         })
     }
@@ -350,7 +356,12 @@ impl Client {
         send: &mut [u8],
         round: &mut Round,
     ) -> Result<bool, Reason> {
-        if round.now.duration_since(self.last_sign_of_life) >= round.timeout {
+        let timeout = if self.trusted {
+            round.timeout
+        } else {
+            round.timeout.min(LOGIN_TIMEOUT)
+        };
+        if round.now.duration_since(self.last_sign_of_life) >= timeout {
             return Err("no sign of life");
         }
         self.flush(send, round.now)?;
@@ -366,6 +377,12 @@ impl Client {
         Ok(busy)
     }
 
+    fn renew(&mut self, now: Instant) {
+        if self.trusted {
+            self.last_sign_of_life = now;
+        }
+    }
+
     /// Sends what is left in the send buffer, as far as possible.
     fn flush(&mut self, send: &[u8], now: Instant) -> Result<(), Reason> {
         while !self.unsent.is_empty() {
@@ -374,7 +391,7 @@ impl Client {
                 Ok(count) => {
                     self.unsent.start += count;
                     // The client makes room, so it still reads.
-                    self.last_sign_of_life = now;
+                    self.renew(now);
                 }
                 Err(error) if is_temporary(&error) => break,
                 Err(_) => return Err("connection lost"),
@@ -426,7 +443,7 @@ impl Client {
                 Ok(Some(parsed)) => {
                     start += parsed.consumed;
                     self.skip = parsed.skip;
-                    self.last_sign_of_life = round.now;
+                    self.renew(round.now);
                     match parsed.message {
                         Message::Interleaved { .. } => continue,
                         Message::Request(request) => {
@@ -437,7 +454,12 @@ impl Client {
                                 timeout_secs: round.timeout.as_secs() as u32,
                                 password: round.password,
                             };
-                            self.connection.handle(&request, &context, send)
+                            let reply = self.connection.handle(&request, &context, send);
+                            if self.connection.is_logged_in() && !self.trusted {
+                                self.trusted = true;
+                                self.renew(round.now);
+                            }
+                            reply
                         }
                     }
                 }

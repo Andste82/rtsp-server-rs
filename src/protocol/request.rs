@@ -31,19 +31,6 @@ impl Method {
             _ => Self::Other,
         }
     }
-
-    /// The name as sent, or nothing for unknown methods.
-    pub(super) fn name(self) -> &'static str {
-        match self {
-            Self::Options => "OPTIONS",
-            Self::Describe => "DESCRIBE",
-            Self::Setup => "SETUP",
-            Self::Play => "PLAY",
-            Self::Teardown => "TEARDOWN",
-            Self::GetParameter => "GET_PARAMETER",
-            Self::Other => "",
-        }
-    }
 }
 
 /// The parts of a request that the server uses.
@@ -51,6 +38,8 @@ impl Method {
 pub struct Request<'a> {
     /// The method.
     pub method: Method,
+    /// Its name exactly as sent.
+    pub method_name: &'a str,
     /// The URI exactly as sent.
     pub uri: &'a str,
     /// Whether the client speaks RTSP 1.x.
@@ -151,6 +140,7 @@ fn parse_head<'a>(lines: &mut Lines<'a>) -> Result<Option<(Request<'a>, usize)>,
 
     let mut request = Request {
         method: Method::from_token(method),
+        method_name: method,
         uri,
         version_supported: version.starts_with("1."),
         cseq: 0,
@@ -257,6 +247,7 @@ mod tests {
             request(input),
             Request {
                 method: Method::Setup,
+                method_name: "SETUP",
                 uri: "rtsp://host:8554/mic0/trackID=0",
                 version_supported: true,
                 cseq: 3,
