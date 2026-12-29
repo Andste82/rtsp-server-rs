@@ -2,7 +2,7 @@
 
 A lean RTSP server library in Rust. It runs on Windows and Linux and is designed to be frugal enough for small embedded devices.
 
-**Status:** early development. The server does not run yet, so far there is only RTP packet building. See the [plan](docs/plan.md) for scope, interface, memory budget and milestones.
+**Status:** early development. The server does not run yet, so far there are RTP packet building and the RTSP protocol, both without a network. See the [plan](docs/plan.md) for scope, interface, memory budget and milestones.
 
 ## Goals
 

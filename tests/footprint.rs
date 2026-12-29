@@ -6,6 +6,9 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
+use rtsp_server::protocol::{
+    parse, Connection, Context, Message, StreamInfo, MAX_REQUEST_LEN, MAX_RESPONSE_LEN,
+};
 use rtsp_server::rtp::{Packetizer, HEADER_LEN};
 use rtsp_server::AudioFormat;
 
@@ -67,6 +70,60 @@ fn packets_are_written_without_heap() {
         }
     });
     assert_eq!(count, 0);
+}
+
+const DIALOG: [&str; 5] = [
+    "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n",
+    "DESCRIBE rtsp://h/mic0 RTSP/1.0\r\nCSeq: 2\r\n\r\n",
+    "SETUP rtsp://h/mic0/trackID=0 RTSP/1.0\r\nCSeq: 3\r\n\
+     Transport: RTP/AVP;unicast;client_port=5000-5001\r\n\r\n",
+    "PLAY rtsp://h/mic0 RTSP/1.0\r\nCSeq: 4\r\nSession: 0000000000000001\r\n\r\n",
+    "TEARDOWN rtsp://h/mic0 RTSP/1.0\r\nCSeq: 5\r\nSession: 0000000000000001\r\n\r\n",
+];
+
+/// Lets one client go through a complete session.
+fn run_dialog(streams: &[StreamInfo], out: &mut [u8]) {
+    let context = Context {
+        streams,
+        server: std::net::Ipv4Addr::LOCALHOST.into(),
+        udp_ports: Some((6970, 6971)),
+    };
+    let mut connection = Connection::new(1);
+    for input in DIALOG {
+        match parse(input.as_bytes()) {
+            Ok(Some(parsed)) => match parsed.message {
+                Message::Request(request) => {
+                    let reply = connection.handle(&request, &context, out);
+                    assert!(out[..reply.len].starts_with(b"RTSP/1.0 200 OK"));
+                }
+                _ => unreachable!(),
+            },
+            _ => unreachable!(),
+        }
+    }
+}
+
+fn streams() -> [StreamInfo; 1] {
+    [StreamInfo {
+        path: "/mic0".into(),
+        format: FORMAT,
+        payload_type: 96,
+        packet_ms: 10,
+    }]
+}
+
+#[test]
+fn requests_are_answered_without_heap() {
+    let streams = streams();
+    let mut out = [0u8; MAX_RESPONSE_LEN];
+    assert_eq!(allocations(|| run_dialog(&streams, &mut out)), 0);
+}
+
+#[test]
+fn a_client_fits_its_budget() {
+    let size = std::mem::size_of::<Connection>() + MAX_REQUEST_LEN + MAX_RESPONSE_LEN;
+    println!("protocol memory per client: {size} bytes");
+    assert!(size <= 3 * 1024, "{size} bytes, budget is 3072");
 }
 
 #[cfg(all(target_os = "linux", not(debug_assertions)))]
@@ -137,5 +194,22 @@ mod stack {
         let used = stack_use(write_packets);
         println!("stack for writing packets: {used} bytes");
         assert!(used <= 4 * 1024, "used {used} bytes, budget is 4096");
+    }
+
+    fn answer_requests() {
+        // The network thread keeps its buffers elsewhere, so `out` is static.
+        static OUT: std::sync::Mutex<[u8; MAX_RESPONSE_LEN]> =
+            std::sync::Mutex::new([0; MAX_RESPONSE_LEN]);
+        run_dialog(&streams(), &mut *OUT.lock().unwrap());
+    }
+
+    #[test]
+    fn requests_fit_the_network_thread_stack() {
+        let used = stack_use(answer_requests);
+        println!("stack for answering requests: {used} bytes");
+        assert!(
+            used <= 4 * 1024,
+            "used {used} bytes, half of the 8 KB budget"
+        );
     }
 }
