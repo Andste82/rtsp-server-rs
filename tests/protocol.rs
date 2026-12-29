@@ -250,6 +250,18 @@ fn setup_can_be_repeated_before_play() {
 }
 
 #[test]
+fn a_session_has_only_one_stream() {
+    let mut client = Client::new();
+    assert_status(&client.send("SETUP", "/mic0/trackID=0", UDP).0, "200 OK");
+    let (text, _) = client.send("SETUP", "/line/in/trackID=0", UDP);
+    assert_status(&text, "455 Method Not Valid in This State");
+    assert!(matches!(
+        client.in_session("PLAY").1,
+        Event::Play { stream: 0, .. }
+    ));
+}
+
+#[test]
 fn unsupported_requests_get_the_right_status() {
     let mut client = Client::new();
     for method in ["PAUSE", "RECORD", "ANNOUNCE", "options"] {

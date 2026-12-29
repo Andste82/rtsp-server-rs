@@ -162,7 +162,14 @@ impl Connection {
                 let Some((stream, _)) = find(context.streams, path) else {
                     return Ok(Err(Status::NotFound));
                 };
-                if self.state == State::Playing {
+                // A session has one stream. A client may still change its
+                // transport before PLAY.
+                let allowed = match self.state {
+                    State::Idle => true,
+                    State::Ready { stream: chosen, .. } => chosen == stream,
+                    State::Playing => false,
+                };
+                if !allowed {
                     return Ok(Err(Status::InvalidState));
                 }
                 let udp = context.udp_ports.is_some();

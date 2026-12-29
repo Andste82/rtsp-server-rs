@@ -90,11 +90,16 @@ pub struct Parsed<'a> {
 /// Returns `None` if more bytes are needed. The caller may retry with the same
 /// bytes plus new ones as often as it likes.
 pub fn parse(buffer: &[u8]) -> Result<Option<Parsed<'_>>, ParseError> {
-    if buffer.first() == Some(&b'$') {
-        return Ok(match *buffer {
+    // Some clients send empty lines between messages.
+    let start = buffer
+        .iter()
+        .position(|b| !matches!(b, b'\r' | b'\n'))
+        .unwrap_or(buffer.len());
+    if buffer.get(start) == Some(&b'$') {
+        return Ok(match buffer[start..] {
             [_, channel, high, low, ..] => Some(Parsed {
                 message: Message::Interleaved { channel },
-                consumed: 4,
+                consumed: start + 4,
                 skip: usize::from(u16::from_be_bytes([high, low])),
             }),
             _ => None,
@@ -102,7 +107,10 @@ pub fn parse(buffer: &[u8]) -> Result<Option<Parsed<'_>>, ParseError> {
     }
 
     let head = &buffer[..buffer.len().min(MAX_REQUEST_LEN)];
-    let mut lines = Lines { head, position: 0 };
+    let mut lines = Lines {
+        head,
+        position: start.min(head.len()),
+    };
     match parse_head(&mut lines)? {
         Some((request, skip)) => Ok(Some(Parsed {
             message: Message::Request(request),
@@ -115,13 +123,8 @@ pub fn parse(buffer: &[u8]) -> Result<Option<Parsed<'_>>, ParseError> {
 }
 
 fn parse_head<'a>(lines: &mut Lines<'a>) -> Result<Option<(Request<'a>, usize)>, ParseError> {
-    // Some clients send empty lines between requests.
-    let request_line = loop {
-        match lines.next()? {
-            None => return Ok(None),
-            Some("") => {}
-            Some(line) => break line,
-        }
+    let Some(request_line) = lines.next()? else {
+        return Ok(None);
     };
     let mut words = request_line.split(' ').filter(|word| !word.is_empty());
     let (Some(method), Some(uri), Some(version), None) =
@@ -277,6 +280,14 @@ mod tests {
                 skip: 258,
             }))
         );
+    }
+
+    #[test]
+    fn skips_empty_lines_before_interleaved_packets() {
+        let parsed = parse(b"\r\n\n$\x01\x00\x34").unwrap().unwrap();
+        assert_eq!(parsed.message, Message::Interleaved { channel: 1 });
+        assert_eq!((parsed.consumed, parsed.skip), (7, 0x34));
+        assert_eq!(parse(b"\r\n$\x01"), Ok(None));
     }
 
     #[test]
