@@ -35,6 +35,8 @@ pub(crate) struct Network {
     udp_ports: (u16, u16),
     timeout: Duration,
     slots: Box<[Slot]>,
+    /// The latest client that was turned away because all slots are in use.
+    refused: Option<(TcpStream, Instant)>,
     /// For UDP packets and for clients without a slot.
     scratch: Box<[u8]>,
 }
@@ -101,7 +103,7 @@ impl Network {
 
         let listener = TcpListener::bind(config.address)?;
         listener.set_nonblocking(true)?;
-        let (rtp, rtcp) = udp_pair(config.address.ip(), config.udp_port)?;
+        let (rtp, rtcp) = udp_pair(config.address, config.udp_port)?;
         rtp.set_nonblocking(true)?;
         rtcp.set_nonblocking(true)?;
         Ok(Self {
@@ -111,6 +113,7 @@ impl Network {
             rtcp,
             timeout: config.session_timeout,
             slots: slots.into_boxed_slice(),
+            refused: None,
             scratch: buffer(send_len)?,
         })
     }
@@ -123,7 +126,6 @@ impl Network {
     pub(crate) fn run(&mut self, shared: &Shared) {
         while !shared.stopping.load(Ordering::Acquire) {
             let now = Instant::now();
-            let mut busy = self.accept(now);
             self.receive_udp(now);
 
             let mut round = Round {
@@ -135,11 +137,13 @@ impl Network {
                 shared,
                 now,
             };
-            let mut connected = false;
+            let (mut busy, mut connected) = (false, false);
             for slot in &mut self.slots {
                 busy |= slot.serve(&mut round);
                 connected |= slot.client.is_some();
             }
+            // Accepted last, because clients that have just left make room.
+            busy |= self.accept(now);
             for channel in &shared.channels {
                 if channel.has_ended() && channel.clients() == 0 {
                     channel.reopen();
@@ -164,6 +168,11 @@ impl Network {
 
     /// Accepts at most one client and returns whether there was one.
     fn accept(&mut self, now: Instant) -> bool {
+        if let Some((socket, since)) = &mut self.refused {
+            if has_left(socket, &mut self.scratch, *since, now) {
+                self.refused = None;
+            }
+        }
         // Errors are temporary, for example a client that is already gone.
         let Ok((socket, peer)) = self.listener.accept() else {
             return false;
@@ -174,6 +183,8 @@ impl Network {
             // A new connection has an empty send buffer, so this fits.
             let _ = socket.set_nonblocking(true);
             let _ = (&socket).write(&self.scratch[..reply.len]);
+            let _ = socket.shutdown(Shutdown::Write);
+            self.refused = Some((socket, now));
             return true;
         };
         match Client::new(socket, peer, now) {
@@ -211,13 +222,13 @@ impl Network {
 }
 
 /// Binds two neighboring ports, the first one even, as RFC 3550 recommends.
-fn udp_pair(ip: IpAddr, port: u16) -> Result<(UdpSocket, UdpSocket), Error> {
-    let bind = |first: u16| -> io::Result<_> {
-        Ok((
-            UdpSocket::bind((ip, first))?,
-            UdpSocket::bind((ip, first + 1))?,
-        ))
+fn udp_pair(address: SocketAddr, port: u16) -> Result<(UdpSocket, UdpSocket), Error> {
+    let bind_one = |port| {
+        let mut address = address;
+        address.set_port(port);
+        UdpSocket::bind(address)
     };
+    let bind = |first: u16| -> io::Result<_> { Ok((bind_one(first)?, bind_one(first + 1)?)) };
     if port == u16::MAX {
         return Err(Error::InvalidConfig("udp_port"));
     }
@@ -226,7 +237,7 @@ fn udp_pair(ip: IpAddr, port: u16) -> Result<(UdpSocket, UdpSocket), Error> {
     }
     let mut attempts = 0;
     loop {
-        let free = UdpSocket::bind((ip, 0))?.local_addr()?.port();
+        let free = bind_one(0)?.local_addr()?.port();
         match bind(free & !1) {
             Ok(pair) => return Ok(pair),
             // Another program may use the neighboring port.
@@ -344,20 +355,14 @@ impl Client {
         Ok(())
     }
 
-    /// Waits until a refused client has read the reason. Closing at once could
-    /// make its system discard the response.
     fn finish(&mut self, receive: &mut [u8], since: Instant, now: Instant) -> Result<bool, Reason> {
         if self.unsent.is_empty() {
             let _ = self.socket.shutdown(Shutdown::Write);
         }
-        if now.duration_since(since) >= LINGER {
+        if has_left(&mut self.socket, receive, since, now) {
             return Err("request refused");
         }
-        match self.socket.read(receive) {
-            Err(error) if is_temporary(&error) => Ok(false),
-            Ok(count) if count > 0 => Ok(false),
-            _ => Err("request refused"),
-        }
+        Ok(false)
     }
 
     /// Reads once and answers all complete requests.
@@ -539,6 +544,18 @@ impl Client {
         let mut address = self.peer;
         address.set_port(port);
         address
+    }
+}
+
+/// Waits until a refused client has read the reason. Closing the connection
+/// while there is unread input could make the response disappear.
+fn has_left(socket: &mut TcpStream, scratch: &mut [u8], since: Instant, now: Instant) -> bool {
+    if now.duration_since(since) >= LINGER {
+        return true;
+    }
+    match socket.read(scratch) {
+        Ok(count) => count == 0,
+        Err(error) => !is_temporary(&error),
     }
 }
 

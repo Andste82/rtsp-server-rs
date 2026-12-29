@@ -106,19 +106,19 @@ impl Channel {
     }
 
     /// Copies a packet to the start of `out`. A client that has lost packets
-    /// continues with the next new one.
+    /// continues with the oldest one that is left.
     pub(crate) fn read(&self, position: &mut u64, out: &mut [u8]) -> Option<usize> {
-        let found = self.with_ring(Found::Nothing, |ring| ring.read(*position, out));
-        match found {
-            Found::Packet(len) => {
-                *position += 1;
-                Some(len)
-            }
-            Found::Nothing => None,
-            Found::Lost(packets) => {
-                *position += packets;
-                self.count_dropped(packets);
-                None
+        loop {
+            match self.with_ring(Found::Nothing, |ring| ring.read(*position, out)) {
+                Found::Packet(len) => {
+                    *position += 1;
+                    return Some(len);
+                }
+                Found::Nothing => return None,
+                Found::Lost(packets) => {
+                    *position += packets;
+                    self.count_dropped(packets);
+                }
             }
         }
     }

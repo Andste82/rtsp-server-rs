@@ -72,7 +72,8 @@ impl Stream {
 
     /// How much audio the server keeps for clients that are temporarily slow,
     /// in milliseconds. 80 by default. All clients share this buffer. It does
-    /// not delay the audio.
+    /// not delay the audio. It must be longer than the blocks that the source or
+    /// the application delivers.
     pub fn buffer_ms(mut self, buffer_ms: u16) -> Self {
         self.settings.buffer_ms = buffer_ms;
         self
@@ -108,10 +109,13 @@ pub struct AudioInput {
 impl AudioInput {
     /// Sends samples to all clients. Channels are interleaved.
     ///
-    /// Never waits for the network. Any number of samples is allowed. While
-    /// nobody is playing, the samples are discarded. The application sets the
-    /// pace and should write regularly, ideally every packet duration or more
-    /// often.
+    /// Every call must contain all channels of each frame, an incomplete frame at
+    /// the end is ignored. Never waits for the network. While nobody is playing,
+    /// the samples are discarded.
+    ///
+    /// The application sets the pace and should write regularly, ideally every
+    /// packet duration or more often. A single call must be shorter than
+    /// [`buffer_ms`](Stream::buffer_ms), otherwise its first part is lost.
     pub fn write(&self, pcm: &[i16]) {
         self.channel.write(pcm);
     }

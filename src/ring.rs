@@ -17,6 +17,7 @@ pub(crate) struct Ring {
     /// Payload bytes already in the packet being filled.
     filled: usize,
     frames: u32,
+    channels: usize,
     headers: Headers,
 }
 
@@ -29,7 +30,8 @@ pub(crate) enum Found {
     Packet(usize),
     /// The client has all packets.
     Nothing,
-    /// The client was too slow. This many packets are gone.
+    /// The client was too slow. This many packets are gone, the next one is
+    /// still there.
     Lost(u64),
 }
 
@@ -51,6 +53,7 @@ impl Ring {
             head: 0,
             filled: 0,
             frames,
+            channels: usize::from(channels),
             headers,
         })
     }
@@ -71,7 +74,11 @@ impl Ring {
     }
 
     /// Adds samples and returns whether at least one packet was completed.
-    pub(crate) fn push(&mut self, mut pcm: &[i16]) -> bool {
+    ///
+    /// An incomplete frame at the end is ignored. It would swap the channels of
+    /// everything that follows.
+    pub(crate) fn push(&mut self, pcm: &[i16]) -> bool {
+        let mut pcm = &pcm[..pcm.len() - pcm.len() % self.channels];
         let before = self.head;
         while !pcm.is_empty() {
             let start = self.start_of(self.head);
@@ -95,7 +102,7 @@ impl Ring {
     pub(crate) fn read(&self, position: u64, out: &mut [u8]) -> Found {
         match self.head - position {
             0 => Found::Nothing,
-            behind if behind >= self.count => Found::Lost(behind),
+            behind if behind >= self.count => Found::Lost(behind - self.count + 1),
             _ => {
                 let start = self.start_of(position);
                 out[..self.packet_len].copy_from_slice(&self.slots[start..start + self.packet_len]);
@@ -156,9 +163,20 @@ mod tests {
         ring.push(&[0; 2 * 3]);
         assert_eq!(payload(&ring, 0), [0; 4]);
         ring.push(&[7, 7]);
-        assert_eq!(ring.read(0, &mut [0; 16]), Found::Lost(4));
+        assert_eq!(ring.read(0, &mut [0; 16]), Found::Lost(1));
         payload(&ring, 1);
         assert_eq!(payload(&ring, 3), [0, 7, 0, 7]);
+    }
+
+    #[test]
+    fn channels_are_never_swapped() {
+        let headers = Headers::new(96, 0, 0, 0);
+        let mut ring = Ring::new(2, 2, 2, headers).unwrap();
+        ring.push(&[1, 2, 1]);
+        ring.push(&[1, 2]);
+        let mut out = [0; 20];
+        assert_eq!(ring.read(0, &mut out), Found::Packet(20));
+        assert_eq!(out[12..], [0, 1, 0, 2, 0, 1, 0, 2]);
     }
 
     #[test]

@@ -89,6 +89,24 @@ fn audio_arrives_unchanged_over_tcp() {
 }
 
 #[test]
+fn large_writes_only_lose_what_does_not_fit() {
+    let (handle, input) = server(config());
+    let mut client = Client::play_tcp(handle.address(), "/mic0");
+    // Twelve packets at once, but the buffer has room for eight.
+    let pcm: Vec<i16> = (0..12).flat_map(|n| [n; SAMPLES]).collect();
+    input.write(&pcm);
+    let first = client.packet();
+    assert_eq!(first.samples, [4; SAMPLES]);
+    for n in 5..12 {
+        let packet = client.packet();
+        assert_eq!(packet.samples, [n; SAMPLES]);
+        assert_eq!(packet.sequence, first.sequence.wrapping_add(n as u16 - 4));
+    }
+    assert_eq!(dropped(&handle), 4);
+    handle.stop();
+}
+
+#[test]
 fn ipv6_works() {
     let address: SocketAddr = "[::1]:0".parse().unwrap();
     if TcpListener::bind(address).is_err() {
@@ -192,18 +210,14 @@ fn clients_above_the_limit_are_refused() {
     second.request("OPTIONS", "");
 
     let mut third = Client::connect(handle.address(), "/mic0");
+    third.send("OPTIONS", "");
     assert!(third.response().starts_with("RTSP/1.0 503"));
     assert!(third.is_closed());
 
     // A free place is available again.
     drop(first);
-    eventually("a free slot", || {
-        let mut client = Client::connect(handle.address(), "/mic0");
-        let _ = client
-            .socket
-            .write_all(b"OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n");
-        client.response().starts_with("RTSP/1.0 200")
-    });
+    let mut fourth = Client::connect(handle.address(), "/mic0");
+    assert!(fourth.request("OPTIONS", "").starts_with("RTSP/1.0 200"));
     second.request("OPTIONS", "");
     handle.stop();
 }
@@ -246,9 +260,7 @@ fn clients_that_vanish_make_room() {
         ..config()
     });
     for n in 0..50 {
-        // The old connection may still occupy the only slot for a moment.
-        eventually("free slot", || playing(&handle) == 0);
-        thread::sleep(Duration::from_millis(25));
+        // The old connection was closed just before, so its slot is free.
         let mut client = Client::play_tcp(handle.address(), "/mic0");
         input.write(&[n; SAMPLES]);
         assert_eq!(client.packet().samples[0], n);

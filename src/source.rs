@@ -38,7 +38,8 @@ pub trait AudioSource: Send {
     fn format(&self) -> AudioFormat;
 
     /// Waits for samples, writes them to the start of `pcm` and returns how
-    /// many there are. Channels are interleaved.
+    /// many there are. Channels are interleaved, and every call must return all
+    /// channels of each frame.
     ///
     /// The source sets the pace: it should return samples at its sample rate.
     /// It may return fewer samples than fit. It should return at least once per
