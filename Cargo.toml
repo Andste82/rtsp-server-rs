@@ -16,6 +16,10 @@ log = "0.4"
 md-5 = { version = "0.10.6", default-features = false }
 
 [[test]]
+name = "footprint"
+harness = false
+
+[[test]]
 name = "soak"
 harness = false
 

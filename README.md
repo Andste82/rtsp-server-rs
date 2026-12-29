@@ -53,7 +53,7 @@ If the same audio is needed elsewhere, the application can write samples into an
 ```sh
 cargo test                                                    # all tests
 cargo test --test ffmpeg -- --ignored                         # play with ffmpeg, must be installed
-cargo test --release --test footprint -- --nocapture          # heap and stack limits
+cargo test --release --test footprint                         # heap and stack limits
 SOAK_HOURS=24 cargo test --release --test soak                # 24 hours of audio in a few minutes
 scripts/size.sh                                               # program size, Linux only
 ```

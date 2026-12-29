@@ -1,14 +1,16 @@
 //! Guards the memory budget from `docs/plan.md` with a real server.
 //!
 //! Stack use depends on optimization, so the stack limits only apply to release
-//! builds: `cargo test --release --test footprint -- --nocapture`
+//! builds: `cargo test --release --test footprint`
+//!
+//! This is a plain program without the test framework, because that uses heap
+//! at any time and would disturb the measurements.
 
 mod common;
 #[path = "common/heap.rs"]
 mod heap;
 
 use std::sync::atomic::Ordering;
-use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
@@ -17,9 +19,6 @@ use heap::{uncounted, BYTES, COUNT};
 use rtsp_server::{
     AudioFormat, AudioSource, Password, RtspServer, ServerConfig, SourceError, Stream,
 };
-
-/// The counters are global, so only one test may run at a time.
-static SERIAL: Mutex<()> = Mutex::new(());
 
 struct Silence;
 
@@ -63,9 +62,7 @@ fn use_the_server(address: std::net::SocketAddr) {
     udp.request("TEARDOWN", "");
 }
 
-#[test]
 fn a_running_server_uses_no_heap() {
-    let _serial = SERIAL.lock();
     let mut server = RtspServer::new(protected());
     let stream = Stream::new().source_stack_size(64 * 1024).audio(Silence);
     server.add("/mic0", stream).unwrap();
@@ -104,9 +101,7 @@ fn reserved(max_clients: usize, buffer_ms: u16) -> usize {
     used.try_into().unwrap()
 }
 
-#[test]
 fn the_heap_stays_within_the_budget() {
-    let _serial = SERIAL.lock();
     reserved(1, 80); // initializes the standard library
     let three = reserved(3, 80);
     let four = reserved(4, 80);
@@ -177,15 +172,12 @@ mod stack {
         black_box([1u8; 8 * 1024]);
     }
 
-    #[test]
-    fn the_stack_measurement_works() {
+    pub fn the_stack_measurement_works() {
         let used = on_large_stack(|| stack_use(uses_eight_kilobytes));
         assert!((8 * 1024..12 * 1024).contains(&used), "measured {used}");
     }
 
-    #[test]
-    fn the_network_thread_fits_its_stack() {
-        let _serial = SERIAL.lock();
+    pub fn the_network_thread_fits_its_stack() {
         let (stream, input) = Stream::new().audio_input(FORMAT);
         let mut server = RtspServer::new(protected());
         server.add("/mic0", stream).unwrap();
@@ -217,9 +209,7 @@ mod stack {
     }
 
     /// What the source thread runs besides the source itself.
-    #[test]
-    fn writing_samples_needs_little_stack() {
-        let _serial = SERIAL.lock();
+    pub fn writing_samples_needs_little_stack() {
         let (handle, input) = server(config());
         let _client = Client::play_udp(handle.address(), "/mic0");
         let used = on_large_stack(|| stack_use(|| input.write(&[0; 5 * SAMPLES])));
@@ -227,4 +217,17 @@ mod stack {
         println!("stack for writing samples: {used} bytes");
         assert!(used <= 1024, "used {used} bytes");
     }
+}
+
+fn main() {
+    a_running_server_uses_no_heap();
+    println!("heap allocations of the running server: 0");
+    the_heap_stays_within_the_budget();
+    #[cfg(all(target_os = "linux", not(debug_assertions)))]
+    {
+        stack::the_stack_measurement_works();
+        stack::the_network_thread_fits_its_stack();
+        stack::writing_samples_needs_little_stack();
+    }
+    println!("passed");
 }
