@@ -35,6 +35,9 @@ pub(crate) struct Network {
     udp_ports: (u16, u16),
     timeout: Duration,
     slots: Box<[Slot]>,
+    /// A client that found no free slot. It is refused only after one more
+    /// round, because it may be the successor of one that has just left.
+    waiting: Option<(TcpStream, SocketAddr)>,
     /// The latest client that was turned away because all slots are in use.
     refused: Option<(TcpStream, Instant)>,
     /// For UDP packets and for clients without a slot.
@@ -113,6 +116,7 @@ impl Network {
             rtcp,
             timeout: config.session_timeout,
             slots: slots.into_boxed_slice(),
+            waiting: None,
             refused: None,
             scratch: buffer(send_len)?,
         })
@@ -142,7 +146,6 @@ impl Network {
                 busy |= slot.serve(&mut round);
                 connected |= slot.client.is_some();
             }
-            // Accepted last, because clients that have just left make room.
             busy |= self.accept(now);
             for channel in &shared.channels {
                 if channel.has_ended() && channel.clients() == 0 {
@@ -174,10 +177,16 @@ impl Network {
             }
         }
         // Errors are temporary, for example a client that is already gone.
-        let Ok((socket, peer)) = self.listener.accept() else {
+        let waited = self.waiting.is_some();
+        let next = self.waiting.take();
+        let Some((socket, peer)) = next.or_else(|| self.listener.accept().ok()) else {
             return false;
         };
         let Some(slot) = self.slots.iter_mut().find(|slot| slot.client.is_none()) else {
+            if !waited {
+                self.waiting = Some((socket, peer));
+                return true;
+            }
             log::info!("{peer} refused, all {} slots are in use", self.slots.len());
             let reply = Connection::busy(&mut self.scratch);
             // A new connection has an empty send buffer, so this fits.
@@ -469,6 +478,10 @@ impl Client {
         round: &mut Round,
     ) -> Result<(), Reason> {
         let channel = &round.shared.channels[playing.stream];
+        if !self.unsent.is_empty() {
+            channel.skip_lost(&mut playing.position);
+            return Ok(());
+        }
         let mut sent = false;
         while self.unsent.is_empty() {
             let len = match playing.transport {

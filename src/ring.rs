@@ -98,11 +98,16 @@ impl Ring {
         self.head != before
     }
 
+    /// Number of packets that a client at `position` can no longer get.
+    pub(crate) fn lost(&self, position: u64) -> u64 {
+        (self.head - position).saturating_sub(self.count - 1)
+    }
+
     /// Copies packet number `position` to the start of `out`.
     pub(crate) fn read(&self, position: u64, out: &mut [u8]) -> Found {
-        match self.head - position {
-            0 => Found::Nothing,
-            behind if behind >= self.count => Found::Lost(behind - self.count + 1),
+        match (self.head - position, self.lost(position)) {
+            (0, _) => Found::Nothing,
+            (_, lost) if lost > 0 => Found::Lost(lost),
             _ => {
                 let start = self.start_of(position);
                 out[..self.packet_len].copy_from_slice(&self.slots[start..start + self.packet_len]);

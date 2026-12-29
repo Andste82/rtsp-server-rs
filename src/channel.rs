@@ -123,6 +123,15 @@ impl Channel {
         }
     }
 
+    /// Counts what a client loses while its connection takes nothing.
+    pub(crate) fn skip_lost(&self, position: &mut u64) {
+        let lost = self.with_ring(0, |ring| ring.lost(*position));
+        if lost > 0 {
+            *position += lost;
+            self.count_dropped(lost);
+        }
+    }
+
     pub(crate) fn clock(&self) -> Clock {
         self.with_ring(Clock::default(), |ring| ring.clock())
     }
