@@ -327,6 +327,9 @@ impl Drop for Running {
             // A source that panicked has already ended its stream.
             let _ = thread.join();
         }
+        for channel in &self.shared.channels {
+            channel.release();
+        }
         *lock(&self.shared.stopped) = true;
         self.shared.stopped_changed.notify_all();
     }
@@ -367,7 +370,7 @@ impl ServerHandle {
     }
 
     /// Stops the server and waits until all clients are disconnected, all
-    /// sources are stopped and the ports are free again.
+    /// sources are stopped, and the ports and the buffers are free again.
     ///
     /// Must not be called from an [`AudioSource`](crate::AudioSource) of this
     /// server, because it waits for the source.

@@ -21,13 +21,14 @@ pub(crate) struct Channel {
 
 #[derive(Debug)]
 struct Link {
-    ring: Mutex<Ring>,
+    /// `None` after the server has stopped.
+    ring: Mutex<Option<Ring>>,
     network: Arc<Signal>,
 }
 
 impl Channel {
     pub(crate) fn connect(&self, ring: Ring, network: Arc<Signal>) {
-        let ring = Mutex::new(ring);
+        let ring = Mutex::new(Some(ring));
         // Every channel belongs to one stream, which is added only once.
         let _ = self.link.set(Link { ring, network });
     }
@@ -36,11 +37,8 @@ impl Channel {
 
     /// Adds samples. Without clients they are ignored.
     pub(crate) fn write(&self, pcm: &[i16]) {
-        if let Some(link) = self.link.get().filter(|_| self.is_wanted()) {
-            let completed = lock(&link.ring).push(pcm);
-            if completed {
-                link.network.raise();
-            }
+        if self.is_wanted() && self.with_ring(false, |ring| ring.push(pcm)) {
+            self.wake_network();
         }
     }
 
@@ -147,10 +145,18 @@ impl Channel {
         self.dropped.fetch_add(packets, Ordering::Relaxed);
     }
 
+    /// Frees the buffer. Handles and inputs may exist much longer.
+    pub(crate) fn release(&self) {
+        if let Some(link) = self.link.get() {
+            lock(&link.ring).take();
+        }
+    }
+
     fn with_ring<T>(&self, otherwise: T, f: impl FnOnce(&mut Ring) -> T) -> T {
-        self.link
-            .get()
-            .map_or(otherwise, |link| f(&mut lock(&link.ring)))
+        let Some(link) = self.link.get() else {
+            return otherwise;
+        };
+        lock(&link.ring).as_mut().map_or(otherwise, f)
     }
 
     // Used for the status:

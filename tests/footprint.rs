@@ -83,9 +83,20 @@ fn a_running_server_uses_no_heap() {
     handle.stop();
 }
 
+/// Bytes in use once the threads of the previous server have ended.
+fn settled() -> isize {
+    loop {
+        let before = BYTES.load(Ordering::Relaxed);
+        thread::sleep(Duration::from_millis(100));
+        if BYTES.load(Ordering::Relaxed) == before {
+            return before;
+        }
+    }
+}
+
 /// Heap in bytes that a server with these settings reserves.
 fn reserved(max_clients: usize, buffer_ms: u16) -> usize {
-    let before = BYTES.load(Ordering::Relaxed);
+    let before = settled();
     let mut server = RtspServer::new(ServerConfig {
         max_clients,
         ..config()
@@ -98,6 +109,11 @@ fn reserved(max_clients: usize, buffer_ms: u16) -> usize {
     let handle = server.start().unwrap();
     let used = BYTES.load(Ordering::Relaxed) - before;
     handle.stop();
+    // The buffers are free although the handle still exists.
+    let left = BYTES.load(Ordering::Relaxed) - before;
+    assert!(left <= 1024, "{left} bytes left after stopping");
+    drop(handle);
+    assert_eq!(settled(), before, "everything is free without the handle");
     used.try_into().unwrap()
 }
 
