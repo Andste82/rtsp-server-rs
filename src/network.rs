@@ -669,11 +669,10 @@ fn is_out_of_buffers(error: &io::Error) -> bool {
     error.kind() == ErrorKind::OutOfMemory
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn full_wifi_buffers_are_recognized() {
         const ENOMEM: i32 = 12;
