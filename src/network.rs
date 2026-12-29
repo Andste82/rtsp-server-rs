@@ -579,7 +579,7 @@ impl Client {
                     };
                     match round.rtp.send_to(&round.scratch[..len], self.at_port(rtp)) {
                         Ok(_) => len,
-                        Err(error) if is_temporary(&error) => {
+                        Err(error) if is_temporary(&error) || is_out_of_buffers(&error) => {
                             // Try the same packet again in the next round.
                             *position -= 1;
                             break;
@@ -661,4 +661,26 @@ fn has_left(socket: &mut TcpStream, scratch: &mut [u8], since: Instant, now: Ins
 
 fn is_temporary(error: &io::Error) -> bool {
     matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted)
+}
+
+/// ESP-IDF reports this for UDP while all Wi-Fi buffers are in use, for example
+/// because the radio channel is busy for a moment.
+fn is_out_of_buffers(error: &io::Error) -> bool {
+    error.kind() == ErrorKind::OutOfMemory
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn full_wifi_buffers_are_recognized() {
+        const ENOMEM: i32 = 12;
+        const EHOSTUNREACH: i32 = 113;
+        assert!(is_out_of_buffers(&io::Error::from_raw_os_error(ENOMEM)));
+        assert!(!is_out_of_buffers(&io::Error::from_raw_os_error(
+            EHOSTUNREACH
+        )));
+    }
 }
