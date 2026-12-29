@@ -65,10 +65,13 @@ fn audio_arrives_unchanged(mut client: Client, input: &AudioInput) {
     let (packets, bytes) = (word(20), word(24));
     assert!(packets >= 1);
     assert_eq!(bytes, packets * SAMPLES as u32 * 2);
-    assert_eq!(
-        word(16),
-        timestamp.wrapping_add(packets * SAMPLES as u32),
-        "media time after the counted packets"
+    // The media time is taken right after sending. The next packets may already
+    // be waiting by then.
+    let sent = timestamp.wrapping_add(packets * SAMPLES as u32);
+    let ahead = word(16).wrapping_sub(sent);
+    assert!(
+        ahead % SAMPLES as u32 == 0 && ahead <= 3 * SAMPLES as u32,
+        "{ahead}"
     );
 }
 
